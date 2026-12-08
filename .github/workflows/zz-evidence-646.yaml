@@ -17,19 +17,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [main-onrootmismatch]
-        oc: ['2026.10.9', '2026.11.13']
+        include:
+          - {scenario: main-always, oc: '2026.11.13', expect_failure: 'yes'}
+          - {scenario: pr-omit-fresh, oc: '2026.11.13', expect_failure: 'no'}
+          - {scenario: pr-omit-fresh, oc: '2026.12.3', expect_failure: 'no'}
+          - {scenario: pr-omit-migrate, oc: '2026.12.3', expect_failure: 'no'}
+          - {scenario: pr-omit-restricted, oc: '2026.12.3', expect_failure: 'no'}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Skip PR scenarios when the API has no omitFSGroup
+      - name: Run main-* scenarios on main code and pr-* scenarios on PR code only
         id: gate
         run: |
-          if [[ "${{ matrix.scenario }}" == pr-* ]] && ! grep -q 'json:"omitFSGroup' api/v1alpha1/openclawinstance_types.go; then
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
+          has_api=no
+          grep -q 'json:"omitFSGroup' api/v1alpha1/openclawinstance_types.go && has_api=yes
+          case "${{ matrix.scenario }}:$has_api" in
+            pr-*:yes|main-*:no) echo "run=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "run=false" >> "$GITHUB_OUTPUT" ;;
+          esac
 
       - name: Prepare the PV directory and kind config
         if: steps.gate.outputs.run == 'true'
@@ -78,7 +83,7 @@ jobs:
       - name: Run scenario
         if: steps.gate.outputs.run == 'true'
         run: |
-          OC_TAG='${{ matrix.oc }}' bash hack/evidence/fsgroup-646.sh "${{ matrix.scenario }}"
+          OC_TAG='${{ matrix.oc }}' EXPECT_FAILURE='${{ matrix.expect_failure }}' READY_TIMEOUT=600 bash hack/evidence/fsgroup-646.sh "${{ matrix.scenario }}"
           cat "evidence-out/report-${{ matrix.scenario }}.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Diagnostics on failure

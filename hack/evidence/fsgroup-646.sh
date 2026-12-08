@@ -14,6 +14,7 @@
 # Usage: fsgroup-646.sh <scenario>
 #   main-always          default pod security context (fsGroup 1000, policy unset)
 #   main-onrootmismatch  fsGroupChangePolicy: OnRootMismatch, then a 2770 control
+#   pr-omit-fresh        omitFSGroup: true from the first start
 #   pr-omit-migrate      default first, then omitFSGroup: true on the same instance
 #   pr-omit-restricted   restricted namespace, omitFSGroup + fixOwnership: false
 set -euo pipefail
@@ -87,6 +88,8 @@ modes_block() {
   rep "evidence-bulk/d0000/f0000                      $(host_mode "$HOST_PV/evidence-bulk/d0000/f0000")"
   rep "credentials/github/system/ghp_evidence         $(host_mode "$HOST_PV/credentials/github/system/ghp_evidence")"
   rep "credentials/github/system/ghp_evidence/hosts.yml $(host_mode "$HOST_PV/credentials/github/system/ghp_evidence/hosts.yml")"
+  rep ".cache (~/.cache, subPath of the PV)            $(host_mode "$HOST_PV/.cache")"
+  rep "tmp (~/.openclaw/tmp)                          $(host_mode "$HOST_PV/tmp")"
   if [ -e "$HOST_PV/evidence-new/private.txt" ]; then
     rep "evidence-new/private.txt                       $(host_mode "$HOST_PV/evidence-new/private.txt")"
   fi
@@ -112,7 +115,8 @@ measure_mount() {
     kubectl -n "$NS" rollout status "statefulset/$NAME" --timeout=900s >/dev/null
     ;;
   esac
-  wait_pod_ready 900
+  local ready_ok=yes
+  if ! wait_pod_ready "${READY_TIMEOUT:-900}"; then ready_ok=no; fi
   t1=$(date +%s)
   after="$(walk_metric)"
   walks_after="$(kubelet_walk_lines)"
@@ -138,11 +142,27 @@ measure_mount() {
   rep "| time the kubelet spent in those walks (sum delta) | ${walk_secs} s |"
   rep "| kubelet \"Setting volume ownership\" log lines during this mount | $((walks_after - walks_before)) |"
   rep "| PodScheduled -> PodReadyToStartContainers (volumes mounted, sandbox up) | $(secs_between "$sched" "$init_ready") s |"
-  rep "| PodScheduled -> Ready | $(secs_between "$sched" "$ready") s |"
+  if [ "$ready_ok" = yes ]; then
+    rep "| PodScheduled -> Ready | $(secs_between "$sched" "$ready") s |"
+  else
+    local restarts
+    restarts="$(kubectl -n "$NS" get pod "$POD" -o jsonpath='{.status.containerStatuses[?(@.name=="openclaw")].restartCount}')"
+    rep "| PodScheduled -> Ready | **never Ready** within ${READY_TIMEOUT:-900} s; gateway container restarts: ${restarts} |"
+    POD_FAILED=yes
+  fi
   rep "| delete/rollout -> Ready (wall clock) | $((t1 - t0)) s |"
   local ev
   ev="$(kubectl -n "$NS" get events --field-selector "involvedObject.name=${POD},reason=VolumePermissionChangeInProgress" -o jsonpath='{range .items[*]}{.message}{"\n"}{end}' 2>/dev/null | tail -1)"
   rep "| VolumePermissionChangeInProgress event (kubelet emits it after 30 s) | ${ev:-none} |"
+  if [ "$ready_ok" = no ]; then
+    rep ""
+    rep "Gateway errors that mention group/world-writable ancestors (current + previous container, deduplicated):"
+    rep ""
+    rep '```text'
+    { kubectl -n "$NS" logs "$POD" -c openclaw --previous 2>/dev/null; kubectl -n "$NS" logs "$POD" -c openclaw 2>/dev/null; } |
+      grep -o 'Temp workspace ancestor "[^"]*" is group/world writable without sticky protection' | sort | uniq -c >>"$REPORT" || true
+    rep '```'
+  fi
 }
 
 # --- setup -------------------------------------------------------------------
@@ -329,6 +349,18 @@ pr-omit-migrate)
   rep "Gateway write check: \`$(kubectl -n "$NS" exec "$POD" -c openclaw -- sh -c 'touch ~/.openclaw/.write-check && stat -c "%a %u:%g" ~/.openclaw/.write-check && rm ~/.openclaw/.write-check' 2>&1)\`"
   ;;
 
+pr-omit-fresh)
+  fresh_volume_root
+  create_namespace
+  create_instance "      omitFSGroup: true"
+  wait_pod_ready 1200
+  modes_block "after the first start (gateway running)"
+  populate
+  measure_mount "omitFSGroup from the start, pod recreated" delete
+  measure_mount "omitFSGroup from the start, pod recreated a second time" delete
+  modes_block "after both restarts"
+  ;;
+
 pr-omit-restricted)
   # Ownership managed out of band: the volume root already belongs to the gateway UID.
   fresh_volume_root 1000:1000 0700
@@ -355,3 +387,6 @@ rep '```text'
 docker exec "$NODE" journalctl -u kubelet --no-pager 2>/dev/null | grep "Setting volume ownership" | sed -E 's/^([A-Z][a-z]{2} [0-9 ]+ [0-9:]+).*(Setting volume ownership for )([^ ]+)(.*)/\1 \2.\/\3 .../' | sed -E 's#/var/lib/kubelet/pods/[^/]+/#/var/lib/kubelet/pods/<uid>/#' | tail -20 >>"$REPORT" || true
 rep '```'
 cat "$REPORT"
+if [ "${POD_FAILED:-no}" = yes ] && [ "${EXPECT_FAILURE:-no}" != yes ]; then
+  exit 1
+fi
