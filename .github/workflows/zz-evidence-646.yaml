@@ -11,13 +11,14 @@ permissions:
 
 jobs:
   evidence:
-    name: ${{ matrix.scenario }}
+    name: ${{ matrix.scenario }} oc=${{ matrix.oc }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        scenario: [main-always, main-onrootmismatch, pr-omit-migrate, pr-omit-restricted]
+        scenario: [main-onrootmismatch]
+        oc: ['2026.10.9', '2026.11.13']
     steps:
       - uses: actions/checkout@v4
 
@@ -65,7 +66,7 @@ jobs:
 
       - name: Pre-pull the OpenClaw image on the node
         if: steps.gate.outputs.run == 'true'
-        run: docker exec evidence-control-plane crictl pull ghcr.io/openclaw/openclaw:2026.12.3
+        run: docker exec evidence-control-plane crictl pull ghcr.io/openclaw/openclaw:${{ matrix.oc }}
 
       - name: Install CRDs and deploy the operator
         if: steps.gate.outputs.run == 'true'
@@ -77,7 +78,7 @@ jobs:
       - name: Run scenario
         if: steps.gate.outputs.run == 'true'
         run: |
-          bash hack/evidence/fsgroup-646.sh "${{ matrix.scenario }}"
+          OC_TAG='${{ matrix.oc }}' bash hack/evidence/fsgroup-646.sh "${{ matrix.scenario }}"
           cat "evidence-out/report-${{ matrix.scenario }}.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Diagnostics on failure
@@ -93,5 +94,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && steps.gate.outputs.run == 'true'
         with:
-          name: evidence-${{ matrix.scenario }}
+          name: evidence-${{ matrix.scenario }}-${{ matrix.oc }}
           path: evidence-out/
