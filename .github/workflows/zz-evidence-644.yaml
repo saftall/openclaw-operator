@@ -1,0 +1,132 @@
+name: Evidence 644 (OTel Collector native sidecar)
+
+# Fork-only evidence run for stubbi/openclaw-operator#644. Not part of any PR.
+on:
+  push:
+    branches: ['evidence/pr-644']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  OC_TAG: '2026.12.3'
+  BASE_SHA: ad37da8374847e63e1c30bf1458fa9514e784c50
+
+jobs:
+  evidence:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: 1.28 upgrade v0.40.0 to branch
+            cmd: upgrade-128
+            arg: direct
+            kind: v0.25.0
+            kubectl: v1.29.10
+            cp: kindest/node:v1.28.15@sha256:a7c05c7ae043a0b8c818f5a06188bc2c4098f6cb59ca7d1856df00375d839251
+            worker: ''
+          - name: 1.28 upgrade v0.40.0 to merge base to branch
+            cmd: upgrade-128
+            arg: via-base
+            kind: v0.25.0
+            kubectl: v1.29.10
+            cp: kindest/node:v1.28.15@sha256:a7c05c7ae043a0b8c818f5a06188bc2c4098f6cb59ca7d1856df00375d839251
+            worker: ''
+          - name: mixed 1.29 control plane and 1.28 worker
+            cmd: mixed
+            arg: ''
+            kind: v0.25.0
+            kubectl: v1.29.10
+            cp: kindest/node:v1.29.10@sha256:3b2d8c31753e6c8069d4fc4517264cd20e86fd36220671fb7d0a5855103aa84b
+            worker: kindest/node:v1.28.15@sha256:a7c05c7ae043a0b8c818f5a06188bc2c4098f6cb59ca7d1856df00375d839251
+          - name: shutdown flush 1.29
+            cmd: flush
+            arg: ''
+            kind: v0.25.0
+            kubectl: v1.29.10
+            cp: kindest/node:v1.29.10@sha256:3b2d8c31753e6c8069d4fc4517264cd20e86fd36220671fb7d0a5855103aa84b
+            worker: ''
+          - name: shutdown flush kind default
+            cmd: flush
+            arg: ''
+            kind: v0.33.0
+            kubectl: v1.35.0
+            cp: ''
+            worker: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Write the kind config
+        env:
+          CP: ${{ matrix.cp }}
+          WORKER: ${{ matrix.worker }}
+        run: |
+          {
+            echo "kind: Cluster"
+            echo "apiVersion: kind.x-k8s.io/v1alpha4"
+            echo "nodes:"
+            echo "  - role: control-plane"
+            if [ -n "$CP" ]; then echo "    image: $CP"; fi
+            if [ -n "$WORKER" ]; then
+              echo "  - role: worker"
+              echo "    image: $WORKER"
+            fi
+          } > /tmp/kind.yaml
+          cat /tmp/kind.yaml
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: evidence
+          version: ${{ matrix.kind }}
+          kubectl_version: ${{ matrix.kubectl }}
+          config: /tmp/kind.yaml
+          wait: 300s
+
+      - name: Build and load the operator image (this branch)
+        run: |
+          docker build -t ghcr.io/evidence/openclaw-operator:branch .
+          kind load docker-image ghcr.io/evidence/openclaw-operator:branch --name evidence
+
+      - name: Build and load the operator image (merge base)
+        if: matrix.arg == 'via-base'
+        run: |
+          git worktree add /tmp/base "$BASE_SHA"
+          docker build -t ghcr.io/evidence/openclaw-operator:base /tmp/base
+          kind load docker-image ghcr.io/evidence/openclaw-operator:base --name evidence
+
+      - name: Pre-pull workload images on every node
+        run: |
+          for n in $(kind get nodes --name evidence); do
+            docker exec "$n" crictl pull "ghcr.io/openclaw/openclaw:${OC_TAG}"
+            docker exec "$n" crictl pull docker.io/otel/opentelemetry-collector:0.120.0
+            docker exec "$n" crictl pull docker.io/library/busybox:1.36.1
+          done
+
+      - name: Run
+        run: |
+          bash hack/evidence/pr-644.sh "${{ matrix.cmd }}" ${{ matrix.arg }}
+          cat evidence-out/report-*.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl get nodes -o wide || true
+          kubectl get pods -A -o wide || true
+          kubectl -n sidecar-evidence get openclawinstances,sts,pods -o wide || true
+          for p in $(kubectl -n sidecar-evidence get pods -o name); do kubectl -n sidecar-evidence describe "$p" | tail -60; done || true
+          kubectl -n sidecar-evidence get events --sort-by=.lastTimestamp | tail -60 || true
+          kubectl -n openclaw-operator-system logs deploy/openclaw-operator --all-containers --tail=150 || true
+          cat evidence-out/report-*.md || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-644-${{ matrix.cmd }}-${{ matrix.arg || 'run' }}-${{ strategy.job-index }}
+          path: evidence-out/
