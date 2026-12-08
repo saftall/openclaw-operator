@@ -357,6 +357,29 @@ func shellRcloneLiteral(arg string) string {
 	return "'" + strings.ReplaceAll(arg, "'", "'\"'\"'") + "'"
 }
 
+// backupJobPodSecurityContext returns the pod security context of the Jobs
+// that read the instance's data volume: pre-delete, pre-update and periodic
+// backups. By default they keep the historical fsGroup 1000 so rclone (UID
+// 1000) can read the volume. When the instance omits fsGroup, applying it here
+// would bring back the recursive walk the instance opted out of (and the
+// periodic backup mounts the volume while the gateway runs), so the Job leaves
+// fsGroup unset and runs as the data owner instead. Restore Jobs are not
+// covered: they can write to a volume whose root is still owned by root.
+func backupJobPodSecurityContext(instance *openclawv1alpha1.OpenClawInstance) *corev1.PodSecurityContext {
+	if !resources.IsFSGroupOmitted(instance) {
+		return &corev1.PodSecurityContext{
+			RunAsUser:  int64Ptr(1000),
+			RunAsGroup: int64Ptr(1000),
+			FSGroup:    int64Ptr(1000),
+		}
+	}
+	uid, gid := resources.DataOwnerIDs(instance)
+	return &corev1.PodSecurityContext{
+		RunAsUser:  int64Ptr(uid),
+		RunAsGroup: int64Ptr(gid),
+	}
+}
+
 func int64Ptr(v int64) *int64 {
 	return &v
 }
@@ -573,11 +596,8 @@ func buildBackupCronJob(
 							// this, the PVC root stays root:root and rclone (UID 1000)
 							// gets "permission denied". rclone sync from /data/ is
 							// inherently read-only (source path, not destination).
-							SecurityContext: &corev1.PodSecurityContext{
-								RunAsUser:  int64Ptr(1000),
-								RunAsGroup: int64Ptr(1000),
-								FSGroup:    int64Ptr(1000),
-							},
+							// With omitFSGroup the Job runs as the data owner instead.
+							SecurityContext: backupJobPodSecurityContext(instance),
 							// Pod affinity: require scheduling on the same node as the
 							// StatefulSet pod so the RWO PVC can be mounted read-only.
 							Affinity: &corev1.Affinity{
