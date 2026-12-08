@@ -1,0 +1,97 @@
+name: Evidence 646 (fsGroup walk on a real local PV)
+
+# Fork-only evidence run for stubbi/openclaw-operator#646. Not part of any PR.
+on:
+  push:
+    branches: ['evidence/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evidence:
+    name: ${{ matrix.scenario }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [main-always, main-onrootmismatch, pr-omit-migrate, pr-omit-restricted]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip PR scenarios when the API has no omitFSGroup
+        id: gate
+        run: |
+          if [[ "${{ matrix.scenario }}" == pr-* ]] && ! grep -q 'json:"omitFSGroup' api/v1alpha1/openclawinstance_types.go; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Prepare the PV directory and kind config
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          sudo mkdir -p /mnt/pv
+          df -h /mnt; df -i /mnt
+          cat > /tmp/kind.yaml <<'EOF'
+          kind: Cluster
+          apiVersion: kind.x-k8s.io/v1alpha4
+          nodes:
+            - role: control-plane
+              extraMounts:
+                - hostPath: /mnt/pv
+                  containerPath: /pv
+          EOF
+
+      - name: Create kind cluster
+        if: steps.gate.outputs.run == 'true'
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: evidence
+          config: /tmp/kind.yaml
+
+      - uses: actions/setup-go@v5
+        if: steps.gate.outputs.run == 'true'
+        with:
+          go-version: '1.27.4'
+
+      - name: Build and load the operator image
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          docker build -t ghcr.io/evidence/openclaw-operator:e2e .
+          kind load docker-image ghcr.io/evidence/openclaw-operator:e2e --name evidence
+
+      - name: Pre-pull the OpenClaw image on the node
+        if: steps.gate.outputs.run == 'true'
+        run: docker exec evidence-control-plane crictl pull ghcr.io/openclaw/openclaw:2026.12.3
+
+      - name: Install CRDs and deploy the operator
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          make install
+          make deploy IMG=ghcr.io/evidence/openclaw-operator:e2e
+          kubectl wait --for=condition=available --timeout=180s deployment/openclaw-operator-controller-manager -n openclaw-operator-system
+
+      - name: Run scenario
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          bash hack/evidence/fsgroup-646.sh "${{ matrix.scenario }}"
+          cat "evidence-out/report-${{ matrix.scenario }}.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Diagnostics on failure
+        if: failure() && steps.gate.outputs.run == 'true'
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl -n fsgroup-evidence describe pod evidence-0 | tail -80 || true
+          kubectl -n fsgroup-evidence get events --sort-by=.lastTimestamp | tail -40 || true
+          kubectl -n fsgroup-evidence logs evidence-0 --all-containers --tail=80 || true
+          kubectl -n openclaw-operator-system logs deploy/openclaw-operator-controller-manager --tail=120 || true
+          cat evidence-out/report-*.md || true
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.gate.outputs.run == 'true'
+        with:
+          name: evidence-${{ matrix.scenario }}
+          path: evidence-out/
