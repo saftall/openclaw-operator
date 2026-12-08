@@ -1047,7 +1047,7 @@ spec:
 
 #### Skipping the recursive `fsGroup` walk
 
-With `fsGroup` set (the default is `1000`), the kubelet walks every file of a volume that supports ownership management (most block and CSI volumes) on each mount: it sets the group, adds group read/write, and sets the setgid bit on directories. On a large data volume this delays every pod start, and it re-adds group access to files that OpenClaw keeps owner-only. `fsGroupChangePolicy: OnRootMismatch` does not avoid the walk for the data volume: OpenClaw sets its state directory, which is the volume root, to `0700` on every start, so the kubelet never finds the group-writable setgid root it checks for.
+With `fsGroup` set (the default is `1000`), the kubelet walks every file of a volume that supports ownership management (most block and CSI volumes) on each mount: it sets the group, adds group read/write, and sets the setgid bit on directories. On a large data volume this delays every pod start, and it re-adds group access to files and directories that OpenClaw keeps owner-only. `fsGroupChangePolicy: OnRootMismatch` skips the walk only while the volume root keeps a group-writable setgid mode. Some OpenClaw releases reset their state directory, which is the volume root, to `0700` on every start, so with them every start walks the volume again.
 
 `init-data-owner` already hands the volume root to the gateway UID, and OpenClaw creates everything below it as that UID, so the data volume does not need `fsGroup`. To leave it unset:
 

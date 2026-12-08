@@ -155,7 +155,7 @@ spec:
 
 The operator creates a Kubernetes CronJob (`<instance>-backup-periodic`) that:
 
-- Mounts the PVC with **fsGroup** matching the StatefulSet (hot backup - no downtime or StatefulSet scale-down). With `spec.security.podSecurityContext.omitFSGroup: true` it runs as the gateway UID and pod GID without `fsGroup` instead, so a backup run does not walk the live volume
+- Mounts the PVC with **fsGroup** matching the StatefulSet (hot backup - no downtime or StatefulSet scale-down), and follows the instance's `fsGroupChangePolicy`. With `spec.security.podSecurityContext.omitFSGroup: true` it runs as the gateway UID and pod GID without `fsGroup` instead, so a backup run does not walk the live volume
 - Uses **pod affinity** to co-locate on the same node as the StatefulSet pod (required for RWO PVCs)
 - Stores each run under a unique timestamped path: `backups/<tenantId>/<instanceName>/periodic/<YYYYMMDDTHHMMSSz>`
 - Uses `ConcurrencyPolicy: Forbid` to prevent overlapping backup runs

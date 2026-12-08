@@ -19,6 +19,7 @@ package controller
 import (
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openclawv1alpha1 "github.com/paperclipinc/openclaw-operator/api/v1alpha1"
@@ -45,7 +46,35 @@ func TestBackupJobPodSecurityContextDefaultKeepsFSGroup(t *testing.T) {
 			if sc.FSGroup == nil || *sc.FSGroup != 1000 || *sc.RunAsUser != 1000 || *sc.RunAsGroup != 1000 {
 				t.Fatalf("backup pods must keep the historical 1000/1000/fsGroup 1000, got %+v", sc)
 			}
+			if sc.FSGroupChangePolicy != nil {
+				t.Fatalf("no policy on the instance must mean no policy on the backup pod, got %v", *sc.FSGroupChangePolicy)
+			}
 		})
+	}
+}
+
+// With OnRootMismatch on the instance, a backup pod without it would still
+// walk the whole volume on every run.
+func TestBackupJobPodSecurityContextFollowsFSGroupChangePolicy(t *testing.T) {
+	policy := corev1.FSGroupChangeOnRootMismatch
+	instance := fsGroupTestInstance(&openclawv1alpha1.PodSecurityContextSpec{FSGroupChangePolicy: &policy}, nil)
+	sc := backupJobPodSecurityContext(instance)
+	if sc.FSGroupChangePolicy == nil || *sc.FSGroupChangePolicy != corev1.FSGroupChangeOnRootMismatch {
+		t.Fatalf("backup pods must follow the instance's fsGroupChangePolicy, got %v", sc.FSGroupChangePolicy)
+	}
+	if sc.FSGroup == nil || *sc.FSGroup != 1000 {
+		t.Fatalf("fsGroup must stay 1000, got %v", sc.FSGroup)
+	}
+	// The returned policy must not alias the instance's field.
+	*sc.FSGroupChangePolicy = corev1.FSGroupChangeAlways
+	if policy != corev1.FSGroupChangeOnRootMismatch {
+		t.Fatal("backup pod policy aliases the instance spec")
+	}
+
+	creds := &s3Credentials{Bucket: "b", KeyID: "k", AppKey: "a", Endpoint: "https://s3.example.invalid", Provider: "Other"}
+	cron := buildBackupCronJob(instance, creds, "myinst-s3-credentials")
+	if p := cron.Spec.JobTemplate.Spec.Template.Spec.SecurityContext.FSGroupChangePolicy; p == nil || *p != corev1.FSGroupChangeOnRootMismatch {
+		t.Fatalf("periodic backup must follow the instance's fsGroupChangePolicy, got %v", p)
 	}
 }
 

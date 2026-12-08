@@ -360,18 +360,25 @@ func shellRcloneLiteral(arg string) string {
 // backupJobPodSecurityContext returns the pod security context of the Jobs
 // that read the instance's data volume: pre-delete, pre-update and periodic
 // backups. By default they keep the historical fsGroup 1000 so rclone (UID
-// 1000) can read the volume. When the instance omits fsGroup, applying it here
-// would bring back the recursive walk the instance opted out of (and the
-// periodic backup mounts the volume while the gateway runs), so the Job leaves
-// fsGroup unset and runs as the data owner instead. Restore Jobs are not
-// covered: they can write to a volume whose root is still owned by root.
+// 1000) can read the volume, and they follow the instance's
+// fsGroupChangePolicy: with OnRootMismatch on the instance but not here, every
+// backup run would still walk the whole volume (the periodic one while the
+// gateway runs). When the instance omits fsGroup, applying it here would bring
+// back the walk the instance opted out of, so the Job leaves fsGroup unset and
+// runs as the data owner instead. Restore Jobs are not covered: they can write
+// to a volume whose root is still owned by root.
 func backupJobPodSecurityContext(instance *openclawv1alpha1.OpenClawInstance) *corev1.PodSecurityContext {
 	if !resources.IsFSGroupOmitted(instance) {
-		return &corev1.PodSecurityContext{
+		sc := &corev1.PodSecurityContext{
 			RunAsUser:  int64Ptr(1000),
 			RunAsGroup: int64Ptr(1000),
 			FSGroup:    int64Ptr(1000),
 		}
+		if psc := instance.Spec.Security.PodSecurityContext; psc != nil && psc.FSGroupChangePolicy != nil {
+			policy := *psc.FSGroupChangePolicy
+			sc.FSGroupChangePolicy = &policy
+		}
+		return sc
 	}
 	uid, gid := resources.DataOwnerIDs(instance)
 	return &corev1.PodSecurityContext{

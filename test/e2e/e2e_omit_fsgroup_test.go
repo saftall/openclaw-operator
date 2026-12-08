@@ -87,7 +87,7 @@ var _ = Describe("Omitting fsGroup (#646)", func() {
 			}
 			Expect(k8sClient.Create(ctx, instance)).Should(Succeed())
 
-			// Existing behaviour first: fsGroup 1000.
+			// Existing behavior first: fsGroup 1000.
 			Eventually(func(g Gomega) {
 				sc := getStatefulSet(instance)(g).Spec.Template.Spec.SecurityContext
 				g.Expect(sc).NotTo(BeNil())

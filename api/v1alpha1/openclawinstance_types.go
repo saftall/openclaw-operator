@@ -637,9 +637,11 @@ type PodSecurityContextSpec struct {
 	//
 	// With fsGroup set, the kubelet walks every file of a volume that supports
 	// ownership management on each mount, adding the group and group
-	// read/write to files OpenClaw keeps owner-only. OnRootMismatch does not
-	// avoid the walk for the data volume: OpenClaw sets its state directory,
-	// the volume root, to 0700 on every start, so the root never matches.
+	// read/write to files and directories OpenClaw keeps owner-only.
+	// OnRootMismatch skips the walk only while the volume root keeps a
+	// group-writable setgid mode. Some OpenClaw releases reset their state
+	// directory, the volume root, to 0700 on every start, so every start walks
+	// the volume again.
 	//
 	// Requires the data volume root to be owned by the gateway UID, either by
 	// the init-data-owner init container (spec.storage.fixOwnership, on by

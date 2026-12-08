@@ -96,8 +96,8 @@ func TestOmitFSGroupKeepsOwnershipAndTmpHelpers(t *testing.T) {
 		t.Fatalf("init-data-owner must stay the first init container, got %v", initContainerNames(initContainers))
 	}
 	found := false
-	for _, c := range initContainers {
-		if c.Name == TmpDirInitContainerName {
+	for i := range initContainers {
+		if initContainers[i].Name == TmpDirInitContainerName {
 			found = true
 		}
 	}
@@ -160,8 +160,8 @@ func ptrString[T any](p *T) any {
 
 func initContainerNames(cs []corev1.Container) []string {
 	names := make([]string, 0, len(cs))
-	for _, c := range cs {
-		names = append(names, c.Name)
+	for i := range cs {
+		names = append(names, cs[i].Name)
 	}
 	return names
 }
