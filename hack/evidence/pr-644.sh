@@ -39,7 +39,6 @@ ANALYZE="$HERE/pr-644-analyze.py"
 mkdir -p "$OUT"
 REPORT="$OUT/report-${CMD}${ARG:+-$ARG}.md"
 : >"$REPORT"
-SNAP=0
 PLUGIN=default
 
 log() { echo "[$(date -u +%H:%M:%SZ)] $*" >&2; }
@@ -259,8 +258,8 @@ pod_state() {
 # Record the StatefulSet layout and pod state; prints the saved template path.
 snapshot() { # name label
   local name="$1" label="$2" tpl
-  SNAP=$((SNAP + 1))
-  tpl="$OUT/tpl-$SNAP-$name.json"
+  # Runs in $(...) at most call sites, so a counter would not advance here.
+  tpl="$OUT/tpl-$name-$(date +%s%N).json"
   kubectl -n "$NS" get sts "$name" -o json | jq -S .spec.template >"$tpl"
   {
     echo ""
@@ -293,10 +292,19 @@ compare_tpl() { # before after label
 
 # Print a line whenever the pod (uid, phase, collector state) changes.
 observe() { # name seconds
-  local name="$1" end=$((SECONDS + $2)) last="" cur
+  local name="$1" end=$((SECONDS + $2)) last="" cur uid phase
+  local -A seen=() failed=() ran=()
   rep ""
   rep '```text'
   while ((SECONDS < end)); do
+    uid=""
+    phase=""
+    read -r uid phase < <(kubectl -n "$NS" get pod "$name-0" -o jsonpath='{.metadata.uid} {.status.phase}' 2>/dev/null || true) || true
+    if [ -n "${uid:-}" ]; then
+      seen[$uid]=1
+      [ "${phase:-}" = Failed ] && failed[$uid]=1
+      [ "${phase:-}" = Running ] && ran[$uid]=1
+    fi
     cur="$(kubectl -n "$NS" get pod "$name-0" -o json 2>/dev/null | jq -r '
       "pod \(.metadata.uid[0:8]) \(.status.phase)"
       + (if .status.reason then " reason=\(.status.reason)" else "" end)
@@ -310,6 +318,8 @@ observe() { # name seconds
     sleep 2
   done
   rep '```'
+  rep ""
+  rep "Pods named \`$name-0\` seen in ${2} s: ${#seen[@]}; Failed: ${#failed[@]}; Running at some point: ${#ran[@]}."
 }
 
 events_for() { # object names...
