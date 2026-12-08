@@ -1,0 +1,41 @@
+name: Fork gen + quick checks
+
+# Fork-only helper: regenerate code/CRDs/API docs and run the fast checks.
+on:
+  push:
+    branches: ['gen/**']
+
+permissions:
+  contents: read
+
+jobs:
+  gen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+      - name: Regenerate
+        run: |
+          make generate manifests sync-chart-crds sync-bundle-crds api-docs
+          make fmt
+          git status --short
+          git diff -- . ':(exclude).github/workflows/zz-gen.yaml' > gen.patch
+          wc -l gen.patch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gen-patch
+          path: gen.patch
+      - name: Unit tests (resources, webhook)
+        run: go test ./internal/resources/ ./internal/webhook/ -count=1
+      - name: Controller fsGroup tests (envtest)
+        shell: bash
+        run: |
+          make envtest
+          export KUBEBUILDER_ASSETS="$(bin/setup-envtest use 1.31.0 --bin-dir bin -p path)"
+          go test ./internal/controller/ -count=1 -run 'FSGroup|RestoreJobKeepsFSGroup|PeriodicBackupCronJob' -v 2>&1 | tail -60
+          exit "${PIPESTATUS[0]}"
+      - name: Lint
+        run: make lint
