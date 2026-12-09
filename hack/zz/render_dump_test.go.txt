@@ -1,0 +1,63 @@
+package resources
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	openclawv1alpha1 "github.com/paperclipinc/openclaw-operator/api/v1alpha1"
+)
+
+// Fork-only: renders the StatefulSet for several instance shapes so two
+// commits can be diffed. Copied into internal/resources by the workflow.
+func TestZZRenderDump(t *testing.T) {
+	dir := os.Getenv("RENDER_DUMP_DIR")
+	if dir == "" {
+		t.Skip("RENDER_DUMP_DIR not set")
+	}
+	omit := func(i *openclawv1alpha1.OpenClawInstance) {
+		i.Spec.Security.PodSecurityContext = &openclawv1alpha1.PodSecurityContextSpec{OmitFSGroup: Ptr(true)}
+	}
+	persist := func(i *openclawv1alpha1.OpenClawInstance) {
+		i.Spec.Chromium.Enabled = true
+		i.Spec.Chromium.Persistence.Enabled = true
+	}
+	shapes := map[string]func(*openclawv1alpha1.OpenClawInstance){
+		"default":         func(*openclawv1alpha1.OpenClawInstance) {},
+		"chromium":        func(i *openclawv1alpha1.OpenClawInstance) { i.Spec.Chromium.Enabled = true },
+		"chromium-persist": persist,
+		"chromium-persist-existing": func(i *openclawv1alpha1.OpenClawInstance) {
+			persist(i)
+			i.Spec.Chromium.Persistence.ExistingClaim = "mine"
+		},
+		"chromium-persist-nofix": func(i *openclawv1alpha1.OpenClawInstance) {
+			persist(i)
+			i.Spec.Storage.FixOwnership = Ptr(false)
+		},
+		"custom-ids-chromium-persist": func(i *openclawv1alpha1.OpenClawInstance) {
+			persist(i)
+			i.Spec.Security.PodSecurityContext = &openclawv1alpha1.PodSecurityContextSpec{RunAsUser: Ptr(int64(1500)), RunAsGroup: Ptr(int64(3000))}
+		},
+		"ollama":      func(i *openclawv1alpha1.OpenClawInstance) { i.Spec.Ollama.Enabled = true; i.Spec.Ollama.Models = []string{"m"} },
+		"omit":        omit,
+		"omit-chromium": func(i *openclawv1alpha1.OpenClawInstance) { omit(i); i.Spec.Chromium.Enabled = true },
+		"omit-chromium-persist": func(i *openclawv1alpha1.OpenClawInstance) { omit(i); persist(i) },
+		"omit-chromium-persist-nofix": func(i *openclawv1alpha1.OpenClawInstance) {
+			omit(i)
+			persist(i)
+			i.Spec.Storage.FixOwnership = Ptr(false)
+		},
+	}
+	for name, f := range shapes {
+		inst := newTestInstance("render-" + name)
+		f(inst)
+		b, err := json.MarshalIndent(BuildStatefulSet(inst, "gw-secret", nil, nil, nil), "", " ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name+".json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

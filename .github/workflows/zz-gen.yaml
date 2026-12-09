@@ -1,0 +1,206 @@
+name: Fork gen + Chromium profile evidence
+
+# Fork-only helper for stubbi/openclaw-operator#662. Not part of any PR.
+# gen: regenerate code/CRDs/API docs and run the fast checks.
+# render: render the StatefulSet for several shapes at the PR head before the
+#   fix (OLD_SHA) and at this branch, and diff them.
+# e2e: the new persistent Chromium e2e spec on kind, against this branch and
+#   against OLD_SHA (negative control), with a pod observer.
+on:
+  push:
+    branches: ['gen/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: '1.27.4'
+  OLD_SHA: 0195e9689465610353454e09fa7e2ab43708d5bf
+
+jobs:
+  gen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Regenerate
+        run: |
+          make generate manifests sync-chart-crds sync-bundle-crds api-docs
+          make fmt
+          git status --short
+          git diff > gen.patch
+          wc -l gen.patch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gen-patch
+          path: gen.patch
+      - name: Unit tests (resources, webhook)
+        run: go test ./internal/resources/ ./internal/webhook/ -count=1
+      - name: e2e package compiles
+        run: go vet ./test/e2e/
+      - name: Controller fsGroup tests (envtest)
+        shell: bash
+        run: |
+          make envtest
+          export KUBEBUILDER_ASSETS="$(bin/setup-envtest use 1.31.0 --bin-dir bin -p path)"
+          go test ./internal/controller/ -count=1 -run 'FSGroup|RestoreJobKeepsFSGroup|PeriodicBackupCronJob' -v 2>&1 | tail -60
+          exit "${PIPESTATUS[0]}"
+      - name: Lint
+        run: make lint
+
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Render both trees
+        run: |
+          git worktree add /tmp/old "$OLD_SHA"
+          for t in old new; do
+            dir="$PWD"
+            if [ "$t" = old ]; then dir=/tmp/old; fi
+            cp hack/zz/render_dump_test.go.txt "$dir/internal/resources/zz_render_dump_test.go"
+            mkdir -p "/tmp/render/$t"
+            (cd "$dir" && RENDER_DUMP_DIR="/tmp/render/$t" go test ./internal/resources/ -run '^TestZZRenderDump$' -count=1 -v)
+          done
+      - name: Compare
+        shell: bash
+        run: |
+          mkdir -p render-out
+          cp -r /tmp/render render-out/
+          diff -ru /tmp/render/old /tmp/render/new > render-out/render.diff || true
+          python3 - <<'PY' | tee render-out/summary.txt
+          import json, os, sys
+          old_dir, new_dir = "/tmp/render/old", "/tmp/render/new"
+          names = sorted(os.listdir(new_dir))
+          assert sorted(os.listdir(old_dir)) == names, "shape lists differ"
+          bad = []
+          for n in names:
+              o = json.load(open(os.path.join(old_dir, n)))
+              w = json.load(open(os.path.join(new_dir, n)))
+              if o == w:
+                  print(f"identical  {n}")
+                  continue
+              # The only allowed difference: omit-chromium-persist gains
+              # init-chromium-data-owner directly before chromium.
+              ic = w["spec"]["template"]["spec"]["initContainers"]
+              names_ic = [c["name"] for c in ic]
+              stripped = json.loads(json.dumps(w))
+              stripped["spec"]["template"]["spec"]["initContainers"] = [c for c in ic if c["name"] != "init-chromium-data-owner"]
+              only_init = stripped == o
+              ok = n == "omit-chromium-persist.json" and only_init and names_ic.index("init-chromium-data-owner") + 1 == names_ic.index("chromium")
+              print(f"{'differs' if ok else 'UNEXPECTED'} {n}: only init-chromium-data-owner added={only_init}; init order={names_ic}")
+              if not ok:
+                  bad.append(n)
+          if "omit-chromium-persist.json" not in names or json.load(open(os.path.join(old_dir, "omit-chromium-persist.json"))) == json.load(open(os.path.join(new_dir, "omit-chromium-persist.json"))):
+              bad.append("omit-chromium-persist.json did not change")
+          print("RESULT:", "OK" if not bad else f"FAIL {bad}")
+          sys.exit(1 if bad else 0)
+          PY
+          cat render-out/summary.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: render
+          path: render-out/
+
+  e2e:
+    name: e2e ${{ matrix.variant }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [fix, old]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Prepare the tree under test
+        run: |
+          if [ "${{ matrix.variant }}" = old ]; then
+            git worktree add /tmp/tree "$OLD_SHA"
+            cp test/e2e/e2e_omit_fsgroup_chromium_test.go /tmp/tree/test/e2e/
+            # The constant does not exist before the fix.
+            sed -i 's/resources\.ChromiumDataOwnerInitContainerName/"init-chromium-data-owner"/' /tmp/tree/test/e2e/e2e_omit_fsgroup_chromium_test.go
+            echo "TREE=/tmp/tree" >> "$GITHUB_ENV"
+          else
+            echo "TREE=$PWD" >> "$GITHUB_ENV"
+          fi
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: e2e-test
+      - name: Build and load the operator image
+        run: |
+          docker build -t ghcr.io/evidence/openclaw-operator:e2e "$TREE"
+          kind load docker-image ghcr.io/evidence/openclaw-operator:e2e --name e2e-test
+      - name: Pre-pull test images
+        run: |
+          preload() {
+            docker pull --platform linux/amd64 "$1"
+            docker save --platform linux/amd64 "$1" | docker exec -i e2e-test-control-plane \
+              ctr --namespace=k8s.io images import --digests --snapshotter=overlayfs --platform linux/amd64 -
+          }
+          preload docker.io/chromedp/headless-shell:stable
+          preload docker.io/library/busybox:1.37
+          preload ghcr.io/openclaw/openclaw:latest
+          docker exec e2e-test-control-plane crictl images
+          kubectl version
+      - name: Install CRDs and deploy the operator
+        run: |
+          cd "$TREE"
+          make install
+          make deploy IMG=ghcr.io/evidence/openclaw-operator:e2e
+          kubectl wait --for=condition=available --timeout=180s deployment/openclaw-operator-controller-manager -n openclaw-operator-system
+      - name: Run the persistent Chromium spec with an observer
+        shell: bash
+        run: |
+          mkdir -p obs
+          bash hack/zz/observe.sh obs > obs/observer.out 2>&1 &
+          obs_pid=$!
+          set +e
+          (cd "$TREE" && go test ./test/e2e/ -v -count=1 -timeout 30m -ginkgo.focus 'persistent Chromium profile' -ginkgo.v) 2>&1 | tee obs/e2e.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          touch /tmp/obs-stop
+          wait "$obs_pid" || true
+          echo "$rc" > obs/e2e.rc
+          echo "e2e exit code: $rc"
+      - name: Volume on the node after the spec
+        if: always()
+        run: |
+          docker exec e2e-test-control-plane sh -c '
+            for d in /tmp/e2e-chromium-root-owned-*; do
+              echo "== $d"
+              stat -c "root %u:%g %a" "$d"
+              echo "entries: $(find "$d" -mindepth 1 | wc -l), owned by 65534: $(find "$d" -mindepth 1 -uid 65534 | wc -l)"
+              find "$d" -mindepth 1 -maxdepth 1 -printf "%U:%G %m %f\n" | sort | head -20
+            done' | tee obs/volume.txt
+      - name: Result
+        if: always()
+        run: |
+          echo "### e2e ${{ matrix.variant }}" >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; cat obs/pod.log 2>/dev/null; echo; cat obs/volume.txt; echo "e2e exit: $(cat obs/e2e.rc)"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          rc="$(cat obs/e2e.rc)"
+          if [ "${{ matrix.variant }}" = fix ]; then test "$rc" = 0; else test "$rc" != 0; fi
+      - name: Operator logs
+        if: always()
+        run: kubectl -n openclaw-operator-system logs deploy/openclaw-operator-controller-manager --tail=200 > obs/operator.log 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-${{ matrix.variant }}
+          path: obs/
