@@ -189,11 +189,27 @@ jobs:
               echo "entries: $(find "$d" -mindepth 1 | wc -l), owned by 65534: $(find "$d" -mindepth 1 -uid 65534 | wc -l)"
               find "$d" -mindepth 1 -maxdepth 1 -printf "%U:%G %m %f\n" | sort | head -20
             done' | tee obs/volume.txt
+      - name: Same scenario by hand, until the gateway is Ready, with a pod recreation
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p obs/manual
+          bash hack/zz/observe.sh obs/manual test-omit-fsgroup-chromium-manual omit-fsgroup-chromium-0 /tmp/obs-stop-manual > obs/manual/observer.out 2>&1 &
+          obs_pid=$!
+          set +e
+          bash hack/zz/manual.sh obs/manual > obs/manual/run.out 2>&1
+          rc=$?
+          set -e
+          touch /tmp/obs-stop-manual
+          wait "$obs_pid" || true
+          echo "$rc" > obs/manual/rc
+          echo "manual scenario exit code: $rc"
+          cat obs/manual/summary.txt || true
       - name: Result
         if: always()
         run: |
           echo "### e2e ${{ matrix.variant }}" >> "$GITHUB_STEP_SUMMARY"
-          { echo '```'; cat obs/pod.log 2>/dev/null; echo; cat obs/volume.txt; echo "e2e exit: $(cat obs/e2e.rc)"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; cat obs/pod.log 2>/dev/null; echo; cat obs/volume.txt; echo "e2e exit: $(cat obs/e2e.rc)"; echo; echo "manual scenario (exit $(cat obs/manual/rc 2>/dev/null)):"; cat obs/manual/summary.txt 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           rc="$(cat obs/e2e.rc)"
           if [ "${{ matrix.variant }}" = fix ]; then test "$rc" = 0; else test "$rc" != 0; fi
       - name: Operator logs

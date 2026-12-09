@@ -5,7 +5,9 @@
 # /tmp/obs-stop exists.
 set -u
 out="$1"
-pod=omit-fsgroup-chromium-0
+nspat="${2:-test-omit-fsgroup-chromium-}"
+stopfile="${4:-/tmp/obs-stop}"
+pod="${3:-omit-fsgroup-chromium-0}"
 prev=""
 start=$(date +%s)
 declare -A seen_prev
@@ -19,8 +21,8 @@ keep() {
   if "$@" > "$f.tmp" 2>/dev/null && [ -s "$f.tmp" ]; then mv "$f.tmp" "$f"; else rm -f "$f.tmp"; fi
 }
 
-while [ ! -f /tmp/obs-stop ]; do
-  ns=$(kubectl get ns -o name 2>/dev/null | grep 'test-omit-fsgroup-chromium-' | tail -1 | cut -d/ -f2)
+while [ ! -f "$stopfile" ]; do
+  ns=$(kubectl get ns -o name 2>/dev/null | grep "$nspat" | tail -1 | cut -d/ -f2)
   if [ -n "$ns" ]; then
     json=$(kubectl -n "$ns" get pod "$pod" -o json 2>/dev/null || true)
     if [ -n "$json" ]; then
