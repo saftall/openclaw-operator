@@ -221,8 +221,8 @@ func TestPipPluginRuntimeDepsInitScript_StepOrder(t *testing.T) {
 	if strings.Count(s, "set -e") != 1 {
 		t.Errorf("set -e must appear once, after the pip step:\n%s", s)
 	}
-	if !strings.Contains(s, "python3 -c '"+pipUpToDateCheck+"'") {
-		t.Errorf("the pip step must run pipUpToDateCheck:\n%s", s)
+	if !strings.Contains(s, "if python3 -c '"+pipUpToDateCheck+"' >/dev/null 2>&1 && python3 -m pip --version >/dev/null 2>&1; then") {
+		t.Errorf("the pip step must run pipUpToDateCheck, then pip --version, before it skips ensurepip:\n%s", s)
 	}
 }
 
@@ -243,14 +243,16 @@ type pipScriptEnv struct {
 
 // fakePython3 stands in for the image's python3. pip state lives in the user
 // site directory of the fake Python version below $HOME, like a user install.
-// pipUpToDateCheck itself runs with a real python3 in TestPipUpToDateCheck.
+// Its "-c" answers like pipUpToDateCheck: up to date when ensurepip exists and
+// the installed pip equals the bundled one. pipUpToDateCheck itself runs with
+// a real python3 in TestPipUpToDateCheck.
 const fakePython3 = `#!/bin/sh
 site="$HOME/.local/lib/python${FAKE_PY_VERSION}/site-packages"
 installed=$(cat "$site/pip-version" 2>/dev/null)
 if [ -L "$FAKE_LINK" ]; then link=present; else link=absent; fi
 if [ "$1" = -c ]; then
   echo "python3 -c <check> HOME=$HOME link=$link" >>"$FAKE_LOG"
-  [ "$installed" = "$FAKE_BUNDLED_PIP" ]
+  [ -z "$FAKE_NO_ENSUREPIP" ] && [ "$installed" = "$FAKE_BUNDLED_PIP" ]
   exit
 fi
 echo "python3 $* HOME=$HOME link=$link" >>"$FAKE_LOG"
@@ -419,7 +421,7 @@ func TestPipPluginRuntimeDepsScript_FreshVolume(t *testing.T) {
 	e := newPipScriptEnv(t, true)
 	out, calls := e.mustRun(t)
 	assertCalls(t, calls, []string{
-		e.call("-m pip --version", "absent"),
+		e.call("-c <check>", "absent"),
 		e.call("-m ensurepip --upgrade --user", "absent"),
 	})
 	if !strings.Contains(out, "Successfully installed pip-25.0") {
@@ -445,8 +447,8 @@ func TestPipPluginRuntimeDepsScript_ReusedVolumeSkipsEnsurepipAndRefreshesLink(t
 
 	out, calls := e.mustRun(t)
 	assertCalls(t, calls, []string{
-		e.call("-m pip --version", "present"),
 		e.call("-c <check>", "present"),
+		e.call("-m pip --version", "present"),
 	})
 	if !strings.Contains(out, "pip is already up to date, skipping ensurepip") {
 		t.Errorf("output = %q, want the skip message", out)
@@ -464,7 +466,6 @@ func TestPipPluginRuntimeDepsScript_NewerBundledPipRunsEnsurepip(t *testing.T) {
 	e.bundled = "25.0"
 	_, calls := e.mustRun(t)
 	assertCalls(t, calls, []string{
-		e.call("-m pip --version", "present"),
 		e.call("-c <check>", "present"),
 		e.call("-m ensurepip --upgrade --user", "present"),
 	})
@@ -475,7 +476,7 @@ func TestPipPluginRuntimeDepsScript_NewerBundledPipRunsEnsurepip(t *testing.T) {
 }
 
 // Image change to another Python version: its user site directory has no pip
-// yet, so pip --version fails under the new python3 and ensurepip runs.
+// yet, so the check fails under the new python3 and ensurepip runs.
 func TestPipPluginRuntimeDepsScript_PythonVersionChangeRunsEnsurepip(t *testing.T) {
 	e := newPipScriptEnv(t, true)
 	e.pyVer = "3.12"
@@ -484,7 +485,7 @@ func TestPipPluginRuntimeDepsScript_PythonVersionChangeRunsEnsurepip(t *testing.
 	e.pyVer = "3.13"
 	_, calls := e.mustRun(t)
 	assertCalls(t, calls, []string{
-		e.call("-m pip --version", "present"),
+		e.call("-c <check>", "present"),
 		e.call("-m ensurepip --upgrade --user", "present"),
 	})
 	if got := e.installedPip(t, "3.13"); got != "25.0" {
@@ -506,6 +507,7 @@ func TestPipPluginRuntimeDepsScript_BrokenPipRunsEnsurepip(t *testing.T) {
 
 	_, calls := e.mustRun(t)
 	assertCalls(t, calls, []string{
+		e.call("-c <check>", "present"),
 		e.call("-m pip --version", "present"),
 		e.call("-m ensurepip --upgrade --user", "present"),
 	})
@@ -585,7 +587,7 @@ func TestPipPluginRuntimeDepsScript_FailedSymlinkStepFailsTheStart(t *testing.T)
 				t.Fatalf("script exited 0, want a failure:\n%s", out)
 			}
 			assertCalls(t, calls, []string{
-				e.call("-m pip --version", "absent"),
+				e.call("-c <check>", "absent"),
 				e.call("-m ensurepip --upgrade --user", "absent"),
 			})
 			if _, err := os.Lstat(e.link()); err == nil {

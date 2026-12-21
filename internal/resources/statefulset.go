@@ -1912,11 +1912,11 @@ func buildUvInitContainer(instance *openclawv1alpha1.OpenClawInstance) corev1.Co
 // separate init containers init-pip and init-plugin-runtime-deps.
 const PipPluginRuntimeDepsInitContainerName = "init-pip-plugin-runtime-deps"
 
-// pipUpToDateCheck is the Python program the pip step runs after
-// "python3 -m pip --version" succeeded. It exits 0 only when "ensurepip
-// --upgrade --user" would not change anything: Python 3.12 or later, where
-// ensurepip installs pip alone, and an installed pip at least as new as the
-// one ensurepip bundles. Any error exits non-zero, so ensurepip runs.
+// pipUpToDateCheck is the Python program the pip step runs first. It exits 0
+// only when "ensurepip --upgrade --user" would not change anything: Python
+// 3.12 or later, where ensurepip installs pip alone, and an installed pip at
+// least as new as the one ensurepip bundles. Any error, such as a missing
+// ensurepip module or no pip metadata, exits non-zero, so ensurepip runs.
 const pipUpToDateCheck = `
 import sys, ensurepip
 from importlib.metadata import version
@@ -1928,7 +1928,7 @@ sys.exit(sys.version_info < (3, 12) or v(version("pip")) < v(ensurepip.version()
 // PipPluginRuntimeDepsInitContainerName init container. See
 // buildPipPluginRuntimeDepsInitContainer.
 const pipPluginRuntimeDepsInitScript = `# Step 1, pip: never fails the pod start.
-if python3 -m pip --version >/dev/null 2>&1 && python3 -c '` + pipUpToDateCheck + `' >/dev/null 2>&1; then
+if python3 -c '` + pipUpToDateCheck + `' >/dev/null 2>&1 && python3 -m pip --version >/dev/null 2>&1; then
   echo "pip is already up to date, skipping ensurepip"
 else
   python3 -m ensurepip --upgrade --user 2>/dev/null || echo "ensurepip unavailable, skipping"
@@ -1951,14 +1951,16 @@ ln -sfn /app /data/plugin-runtime-deps/node_modules/openclaw`
 // PVC subpath. The step never fails the pod start: when the image has no
 // python3 or no usable ensurepip, it logs "ensurepip unavailable, skipping".
 //
-// ensurepip is skipped when running it would not change anything: pip already
-// runs ("python3 -m pip --version") under the same python3 and the same HOME,
-// the Python version is 3.12 or later (older versions also install setuptools,
-// which the check does not look at), and the installed pip is at least the
-// version ensurepip would install. Otherwise ensurepip runs as before, so a
-// volume prepared by an older image still gets the newer pip of the current
-// image, and a Python version change (a different user site directory) gets a
-// fresh pip. Any error in the check counts as "not up to date".
+// ensurepip is skipped when running it would not change anything: the Python
+// version is 3.12 or later (older versions also install setuptools, which the
+// check does not look at), the installed pip is at least the version
+// ensurepip would install, and pip runs ("python3 -m pip --version"), all
+// under the same python3 and the same HOME. Otherwise ensurepip runs as
+// before, so a volume prepared by an older image still gets the newer pip of
+// the current image, and a Python version change (a different user site
+// directory) gets a fresh pip. Any error in the check counts as "not up to
+// date". The cheap version check runs first, so images without ensurepip or
+// without pip do not pay for the slower "pip --version".
 //
 // HOME is set to /data (the full data volume mount) so ensurepip --user
 // resolves ~/.local to /data/.local. This avoids a SubPath mount that kubelet

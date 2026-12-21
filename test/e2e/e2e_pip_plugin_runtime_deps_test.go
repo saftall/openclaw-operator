@@ -28,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openclawv1alpha1 "github.com/paperclipinc/openclaw-operator/api/v1alpha1"
 	"github.com/paperclipinc/openclaw-operator/internal/resources"
@@ -40,10 +41,11 @@ import (
 // fails the start on error (#462).
 //
 // The specs run the operator-rendered container with the real image: in probe
-// pods, twice on the same volume with a stale link in between, for the
-// default identity and custom UIDs, and once with a symlink step that cannot
-// succeed; and in an operator-managed instance that starts twice on the same
-// PVC and has to become Ready both times.
+// pods in a namespace that enforces the restricted Pod Security Standard,
+// twice on the same volume with a stale link in between, for the default
+// identity and custom UIDs, and once with a symlink step that cannot succeed;
+// and in an operator-managed instance that starts twice on the same PVC and
+// has to become Ready both times.
 
 const pipPluginDepsLink = "/data/plugin-runtime-deps/node_modules/openclaw"
 
@@ -99,6 +101,19 @@ func pipProbePod(namespace string, podSC *corev1.PodSecurityContext, tmp *corev1
 			},
 		},
 	}
+}
+
+// enforceRestricted makes the API server admit pods in namespace only when
+// they meet the restricted Pod Security Standard, as both former helpers did.
+func enforceRestricted(namespace string) {
+	ns := &corev1.Namespace{}
+	ExpectWithOffset(1, k8sClient.Get(ctx, types.NamespacedName{Name: namespace}, ns)).To(Succeed())
+	patch := client.MergeFrom(ns.DeepCopy())
+	if ns.Labels == nil {
+		ns.Labels = map[string]string{}
+	}
+	ns.Labels["pod-security.kubernetes.io/enforce"] = "restricted"
+	ExpectWithOffset(1, k8sClient.Patch(ctx, ns, patch)).To(Succeed())
 }
 
 func containerLog(namespace, pod, container string) string {
@@ -193,6 +208,7 @@ test "$(stat -c %%u %[1]s)" = "%[2]d"
 test "$(stat -c %%u /data/plugin-runtime-deps)" = "%[2]d"
 echo "link -> $(readlink %[1]s), owner $(stat -c %%u %[1]s)"`, pipPluginDepsLink, *wantUID), helper)
 
+			enforceRestricted(namespace)
 			probe := pipProbePod(namespace, podSC, tmp, []corev1.Container{*first, stale, *second}, &verify)
 			Expect(k8sClient.Create(ctx, probe)).Should(Succeed())
 			Eventually(func(g Gomega) {
@@ -226,6 +242,7 @@ echo "link -> $(readlink %[1]s), owner $(stat -c %%u %[1]s)"`, pipPluginDepsLink
 		seed := busyboxStep("seed-file", "echo not-a-directory > /data/plugin-runtime-deps", helper)
 		never := busyboxStep("never-started", "echo started", helper)
 
+		enforceRestricted(namespace)
 		probe := pipProbePod(namespace, podSC, tmp, []corev1.Container{seed, *helper}, &never)
 		Expect(k8sClient.Create(ctx, probe)).Should(Succeed())
 		Eventually(func(g Gomega) {
