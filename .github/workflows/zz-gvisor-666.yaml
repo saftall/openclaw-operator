@@ -34,10 +34,9 @@ jobs:
         set -eux
         URL=https://storage.googleapis.com/gvisor/releases/release/latest/x86_64
         mkdir -p /tmp/gv && cd /tmp/gv
-        for f in runsc containerd-shim-runsc-v1; do
-          curl -fsSLO "$URL/$f"; curl -fsSLO "$URL/$f.sha512"; sha512sum -c "$f.sha512"
-          chmod 755 "$f"; docker cp "$f" "measure-control-plane:/usr/local/bin/$f"
-        done
+        curl -fsSLO "$URL/gvisor.tar.zstd"; curl -fsSLO "$URL/gvisor.tar.zstd.sha512"; sha512sum -c gvisor.tar.zstd.sha512
+        mkdir bin && tar --zstd -xf gvisor.tar.zstd -C bin && cd bin && ls -la
+        for f in *; do docker cp "$f" "measure-control-plane:/usr/local/bin/"; done
         ./runsc --version
         docker cp measure-control-plane:/etc/containerd/config.toml config.toml
         if grep -q '^version = 3' config.toml; then P=io.containerd.cri.v1.runtime; else P=io.containerd.grpc.v1.cri; fi
