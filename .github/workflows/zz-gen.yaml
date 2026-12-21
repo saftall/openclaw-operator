@@ -1,0 +1,220 @@
+name: Fork gen + update strategy evidence
+
+# Fork-only helper for stubbi/openclaw-operator#665. Not part of any PR.
+# gen: regenerate code/CRDs/API docs, run the fast checks and the new envtest specs.
+# render: render the StatefulSet for several shapes at BASE_SHA and at this
+#   branch, and diff them (an instance without the field must not change).
+# e2e: the new update strategy e2e spec on kind against this branch (fix) and
+#   against this branch with the builder forced back to RollingUpdate
+#   (control, must fail), with a pod/StatefulSet observer.
+on:
+  push:
+    branches: ['gen/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: '1.27.4'
+  BASE_SHA: c8570222c83250210d988326e5e15c53a1da8897
+
+jobs:
+  gen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Regenerate
+        run: |
+          make generate manifests sync-chart-crds sync-bundle-crds api-docs
+          make fmt
+          git status --short
+          git diff > gen.patch
+          wc -l gen.patch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gen-patch
+          path: gen.patch
+      - name: Unit tests (resources, webhook)
+        run: go test ./internal/resources/ ./internal/webhook/ -count=1
+      - name: Vet the touched packages
+        run: go vet ./api/... ./internal/resources/ ./internal/controller/ ./test/e2e/
+      - name: Update strategy envtest specs
+        shell: bash
+        run: |
+          make envtest
+          export KUBEBUILDER_ASSETS="$(bin/setup-envtest use 1.31.0 --bin-dir "$PWD/bin" -p path)"
+          echo "KUBEBUILDER_ASSETS=$KUBEBUILDER_ASSETS"
+          mkdir -p envtest-out
+          go test ./internal/controller/ -run '^TestControllers$' -count=1 -v -ginkgo.v -ginkgo.focus 'StatefulSet update strategy' 2>&1 | tee envtest-out/envtest.log | grep -E 'stored updateStrategy|^\s*(\[It\]|•|STEP)|Ran [0-9]+ of|FAIL|PASS|Expected|panic' | head -200
+          exit "${PIPESTATUS[0]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: envtest
+          path: envtest-out/
+      - name: Lint
+        run: make lint
+
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Render both trees
+        run: |
+          git worktree add /tmp/old "$BASE_SHA"
+          for t in old new; do
+            dir="$PWD"
+            if [ "$t" = old ]; then dir=/tmp/old; fi
+            cp hack/zz/render_dump_test.go.txt "$dir/internal/resources/zz_render_dump_test.go"
+            mkdir -p "/tmp/render/$t"
+            (cd "$dir" && RENDER_DUMP_DIR="/tmp/render/$t" go test ./internal/resources/ -run '^TestZZRenderDump$' -count=1 -v)
+          done
+      - name: Compare
+        shell: bash
+        run: |
+          mkdir -p render-out
+          cp -r /tmp/render render-out/
+          diff -ru /tmp/render/old /tmp/render/new > render-out/render.diff || true
+          python3 - <<'PY' | tee render-out/summary.txt
+          import json, os, sys
+          old_dir, new_dir = "/tmp/render/old", "/tmp/render/new"
+          names = sorted(os.listdir(new_dir))
+          assert sorted(os.listdir(old_dir)) == names, "shape lists differ"
+          bad = []
+          for n in names:
+              ob = open(os.path.join(old_dir, n), "rb").read()
+              nb = open(os.path.join(new_dir, n), "rb").read()
+              if not n.startswith("ondelete-"):
+                  if ob == nb:
+                      print(f"byte-identical  {n}")
+                  else:
+                      print(f"UNEXPECTED diff {n}")
+                      bad.append(n)
+                  continue
+              o, w = json.loads(ob), json.loads(nb)
+              ostrat, wstrat = o["spec"].pop("updateStrategy"), w["spec"].pop("updateStrategy")
+              same_rest = o == w
+              ok = same_rest and wstrat == {"type": "OnDelete"} and ostrat["type"] == "RollingUpdate"
+              print(f"{'differs only in spec.updateStrategy' if ok else 'UNEXPECTED'} {n}: old={json.dumps(ostrat)} new={json.dumps(wstrat)} rest identical={same_rest}")
+              if not ok:
+                  bad.append(n)
+          print("RESULT:", "OK" if not bad else f"FAIL {bad}")
+          sys.exit(1 if bad else 0)
+          PY
+          cat render-out/summary.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: render
+          path: render-out/
+
+  e2e:
+    name: e2e ${{ matrix.variant }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [fix, control]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Prepare the tree under test
+        run: |
+          if [ "${{ matrix.variant }}" = control ]; then
+            # The builder before this change: always RollingUpdate.
+            sed -i 's/return instance.Spec.Availability.UpdateStrategy == openclawv1alpha1.UpdateStrategyOnDelete/return false/' internal/resources/statefulset.go
+            grep -n -A2 '^func IsOnDeleteUpdateStrategy' internal/resources/statefulset.go
+            grep -A1 '^func IsOnDeleteUpdateStrategy' internal/resources/statefulset.go | grep -q 'return false'
+          fi
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: e2e-test
+      - name: Build and load the operator image
+        run: |
+          docker build -t ghcr.io/evidence/openclaw-operator:e2e .
+          kind load docker-image ghcr.io/evidence/openclaw-operator:e2e --name e2e-test
+      - name: Pre-pull test images
+        run: |
+          preload() {
+            docker pull --platform linux/amd64 "$1"
+            docker save --platform linux/amd64 "$1" | docker exec -i e2e-test-control-plane \
+              ctr --namespace=k8s.io images import --digests --snapshotter=overlayfs --platform linux/amd64 -
+          }
+          preload docker.io/library/busybox:1.37
+          preload docker.io/curlimages/curl:8.11.1
+          preload ghcr.io/openclaw/openclaw:latest
+          docker exec e2e-test-control-plane crictl images
+          kubectl version
+      - name: Install CRDs and deploy the operator
+        run: |
+          make install
+          make deploy IMG=ghcr.io/evidence/openclaw-operator:e2e
+          kubectl wait --for=condition=available --timeout=180s deployment/openclaw-operator-controller-manager -n openclaw-operator-system
+      - name: Run the update strategy spec with an observer
+        shell: bash
+        run: |
+          mkdir -p obs
+          (
+            last=""
+            while [ ! -f /tmp/obs-stop ]; do
+              pods="$(kubectl get pods -A --no-headers -o custom-columns='NS:.metadata.namespace,POD:.metadata.name,UID:.metadata.uid,REVISION:.metadata.labels.controller-revision-hash,DELETING:.metadata.deletionTimestamp,GW_RESTARTS:.status.containerStatuses[?(@.name=="openclaw")].restartCount,GW_STARTED:.status.containerStatuses[?(@.name=="openclaw")].state.running.startedAt,SIDECAR:.spec.containers[?(@.name=="helper")].image' 2>/dev/null | grep '^test-update-strategy' || true)"
+              sts="$(kubectl get sts -A --no-headers -o custom-columns='NS:.metadata.namespace,STS:.metadata.name,STRATEGY:.spec.updateStrategy.type,GEN:.metadata.generation,OBSERVED:.status.observedGeneration,CURRENT:.status.currentRevision,UPDATE:.status.updateRevision,UPDATED:.status.updatedReplicas,READY:.status.readyReplicas' 2>/dev/null | grep '^test-update-strategy' || true)"
+              cur="$pods"$'\n'"$sts"
+              if [ "$cur" != "$last" ]; then
+                echo "== $(date -u +%H:%M:%S)"
+                echo "$cur"
+                last="$cur"
+              fi
+              sleep 1
+            done
+          ) > obs/observer.log 2>&1 &
+          obs_pid=$!
+          set +e
+          go test ./test/e2e/ -v -count=1 -timeout 30m -ginkgo.focus 'StatefulSet update strategy' -ginkgo.v 2>&1 | tee obs/e2e.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          touch /tmp/obs-stop
+          wait "$obs_pid" || true
+          echo "$rc" > obs/e2e.rc
+          echo "e2e exit code: $rc"
+      - name: Result
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### e2e ${{ matrix.variant }}"
+            echo '```'
+            grep -E 'pod before|after the sidecar change|after switching back|StatefulSetReady message|Ran [0-9]+ of|\[FAILED\]|the pod was replaced|the pod is being deleted|the gateway restarted' obs/e2e.log | head -40
+            echo "e2e exit: $(cat obs/e2e.rc)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          rc="$(cat obs/e2e.rc)"
+          if [ "${{ matrix.variant }}" = fix ]; then
+            test "$rc" = 0
+          else
+            test "$rc" != 0
+            grep -Eq 'the pod was replaced|the pod is being deleted' obs/e2e.log
+          fi
+      - name: Operator logs
+        if: always()
+        run: kubectl -n openclaw-operator-system logs deploy/openclaw-operator-controller-manager --tail=300 > obs/operator.log 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-${{ matrix.variant }}
+          path: obs/

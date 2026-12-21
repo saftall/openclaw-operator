@@ -1,0 +1,52 @@
+package resources
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// Fork-only: renders the StatefulSet for several instance shapes so two
+// commits can be diffed. Copied into internal/resources by the workflow.
+// Shapes are JSON so the same file compiles before and after the field
+// exists; before it exists, encoding/json ignores "updateStrategy".
+func TestZZRenderDump(t *testing.T) {
+	dir := os.Getenv("RENDER_DUMP_DIR")
+	if dir == "" {
+		t.Skip("RENDER_DUMP_DIR not set")
+	}
+	sidecar := `"sidecars":[{"name":"helper","image":"docker.io/library/busybox:1.37","command":["sleep","3600"]}]`
+	shapes := map[string]string{
+		"default":                     `{}`,
+		"sidecar":                     `{` + sidecar + `}`,
+		"availability-nodeselector":   `{"availability":{"nodeSelector":{"a":"b"}}}`,
+		"availability-stored-default": `{"availability":{"nodeSelector":{"a":"b"},"updateStrategy":"RollingUpdate"}}`,
+		"sidecar-rollingupdate":       `{"availability":{"updateStrategy":"RollingUpdate"},` + sidecar + `}`,
+		"hpa":                         `{"availability":{"autoScaling":{"enabled":true}}}`,
+		"chromium":                    `{"chromium":{"enabled":true}}`,
+		"suspended":                   `{"suspended":true}`,
+		"ondelete-sidecar":            `{"availability":{"updateStrategy":"OnDelete"},` + sidecar + `}`,
+		"ondelete-hpa":                `{"availability":{"updateStrategy":"OnDelete","autoScaling":{"enabled":true}}}`,
+	}
+	write := func(name string, v any) {
+		b, err := json.MarshalIndent(v, "", " ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, spec := range shapes {
+		inst := newTestInstance("render")
+		if err := json.Unmarshal([]byte(spec), &inst.Spec); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		raw := BuildStatefulSet(inst, "gw-secret", nil, nil, nil)
+		write(name+".raw.json", raw)
+		normalized := raw.DeepCopy()
+		NormalizeStatefulSet(normalized)
+		write(name+".normalized.json", normalized)
+	}
+}
