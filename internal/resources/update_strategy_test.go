@@ -17,6 +17,7 @@ limitations under the License.
 package resources
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 
@@ -75,7 +76,7 @@ func TestBuildStatefulSet_UpdateStrategyDefaultUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(unset) != string(explicit) {
+	if !bytes.Equal(unset, explicit) {
 		t.Errorf("an explicit RollingUpdate renders differently from an unset field:\nunset:    %s\nexplicit: %s", unset, explicit)
 	}
 }
