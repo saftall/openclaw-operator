@@ -198,10 +198,12 @@ var _ = Describe("StatefulSet update strategy (#665)", func() {
 		setSidecarImage(control, newSidecarImage)
 
 		By("Waiting for the StatefulSet controller to observe the new template under OnDelete")
+		// The strategy is checked after the pod checks below, so that the
+		// same spec run against a builder that ignores the field fails on the
+		// replaced pod itself.
 		sts := &appsv1.StatefulSet{}
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, stsKey(onDelete), sts)).To(Succeed())
-			g.Expect(sts.Spec.UpdateStrategy.Type).To(Equal(appsv1.OnDeleteStatefulSetStrategyType))
 			g.Expect(containerImage(&sts.Spec.Template.Spec, sidecarName)).To(Equal(newSidecarImage))
 			g.Expect(sts.Status.ObservedGeneration).To(Equal(sts.Generation))
 			g.Expect(sts.Status.UpdateRevision).NotTo(Equal(before.Labels[appsv1.ControllerRevisionHashLabelKey]))
@@ -222,6 +224,7 @@ var _ = Describe("StatefulSet update strategy (#665)", func() {
 			g.Expect(gateway.State.Running).NotTo(BeNil(), "the gateway is not running")
 			g.Expect(gateway.State.Running.StartedAt.Equal(&gatewayBefore.State.Running.StartedAt)).To(BeTrue(), "the gateway restarted")
 		}, 20*time.Second, 2*time.Second).Should(Succeed())
+		Expect(sts.Spec.UpdateStrategy).To(Equal(appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}))
 		Eventually(func() string { return stsReadyMessage(onDelete) }, time.Minute, 2*time.Second).Should(ContainSubstring("1 of 1 pods " + olderTemplate))
 		kept := &corev1.Pod{}
 		Expect(k8sClient.Get(ctx, podKey(onDelete), kept)).To(Succeed())
