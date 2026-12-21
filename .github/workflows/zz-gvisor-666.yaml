@@ -1,0 +1,105 @@
+# Fork-only evidence helper. Not part of any PR.
+name: Fork gVisor measurement (merged init helper)
+'on':
+  push:
+    branches:
+    - gen/gvisor-666
+permissions:
+  contents: read
+env:
+  GO_VERSION: 1.27.4
+  OLD_SHA: c8570222c83250210d988326e5e15c53a1da8897
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - uses: actions/setup-go@v5
+      with:
+        go-version: ${{ env.GO_VERSION }}
+    - name: Trees
+      run: |
+        git worktree add /tmp/main "$OLD_SHA"
+        git worktree add /tmp/branch HEAD~1
+        echo "main: $(git -C /tmp/main rev-parse HEAD) branch: $(git -C /tmp/branch rev-parse HEAD)"
+    - name: Create kind cluster
+      uses: helm/kind-action@v1
+      with:
+        cluster_name: measure
+    - name: Install gVisor in the kind node
+      run: |
+        set -eux
+        URL=https://storage.googleapis.com/gvisor/releases/release/latest/x86_64
+        mkdir -p /tmp/gv && cd /tmp/gv
+        for f in runsc containerd-shim-runsc-v1; do
+          curl -fsSLO "$URL/$f"; curl -fsSLO "$URL/$f.sha512"; sha512sum -c "$f.sha512"
+          chmod 755 "$f"; docker cp "$f" "measure-control-plane:/usr/local/bin/$f"
+        done
+        ./runsc --version
+        docker cp measure-control-plane:/etc/containerd/config.toml config.toml
+        if grep -q '^version = 3' config.toml; then P=io.containerd.cri.v1.runtime; else P=io.containerd.grpc.v1.cri; fi
+        cat >> config.toml <<TOML
+
+        [plugins."$P".containerd.runtimes.runsc]
+          runtime_type = "io.containerd.runsc.v1"
+        [plugins."$P".containerd.runtimes.runsc.options]
+          TypeUrl = "io.containerd.runsc.v1.options"
+          ConfigPath = "/etc/containerd/runsc.toml"
+        TOML
+        printf '[runsc_config]\n  ignore-cgroups = "true"\n' > runsc.toml
+        docker cp config.toml measure-control-plane:/etc/containerd/config.toml
+        docker cp runsc.toml measure-control-plane:/etc/containerd/runsc.toml
+        docker exec measure-control-plane systemctl restart containerd
+        sleep 8
+        kubectl wait --for=condition=Ready node --all --timeout=120s
+        printf 'apiVersion: node.k8s.io/v1\nkind: RuntimeClass\nmetadata:\n  name: gvisor\nhandler: runsc\n' | kubectl apply -f -
+        for i in $(seq 1 30); do kubectl get serviceaccount default && break; sleep 2; done
+        kubectl run gv --image=busybox:1.37 --restart=Never --overrides='{"spec":{"runtimeClassName":"gvisor"}}' -- sh -c 'dmesg | head -3; uname -r'
+        kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/gv --timeout=120s || { kubectl describe pod gv; docker exec measure-control-plane journalctl -u containerd --no-pager | tail -40; exit 1; }
+        kubectl logs gv
+    - name: Build and load both operator images
+      run: |
+        docker build -t ghcr.io/evidence/openclaw-operator:main /tmp/main
+        docker build -t ghcr.io/evidence/openclaw-operator:branch /tmp/branch
+        kind load docker-image ghcr.io/evidence/openclaw-operator:main --name measure
+        kind load docker-image ghcr.io/evidence/openclaw-operator:branch --name measure
+    - name: Pre-pull the pod images
+      run: |
+        preload() {
+          docker pull --platform linux/amd64 "$1"
+          docker save --platform linux/amd64 "$1" | docker exec -i measure-control-plane \
+            ctr --namespace=k8s.io images import --digests --snapshotter=overlayfs --platform linux/amd64 -
+        }
+        preload docker.io/library/busybox:1.37
+        preload ghcr.io/openclaw/openclaw:latest
+        docker exec measure-control-plane crictl images
+        kubectl version
+        docker exec measure-control-plane sh -c 'nproc; free -m; cat /etc/os-release | head -2; crictl info | grep -i -m3 runtime'
+    - name: Deploy the main build
+      run: |
+        cd /tmp/main
+        make install
+        make deploy IMG=ghcr.io/evidence/openclaw-operator:main
+        kubectl wait --for=condition=available --timeout=180s deployment/openclaw-operator-controller-manager -n openclaw-operator-system
+    - name: Measure
+      run: bash hack/zz666/measure.sh ghcr.io/evidence/openclaw-operator:main ghcr.io/evidence/openclaw-operator:branch
+        6 measure-out
+    - name: Summary
+      if: always()
+      run: |
+        python3 hack/zz666/summarize_measure.py measure-out | tee measure-out/summary.md
+        cat measure-out/summary.md >> "$GITHUB_STEP_SUMMARY"
+    - name: Diagnostics
+      if: failure()
+      run: |
+        kubectl -n measure get pods -o wide || true
+        kubectl -n measure describe pods || true
+        kubectl -n openclaw-operator-system logs deploy/openclaw-operator-controller-manager --tail=200 || true
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: measure
+        path: measure-out/
