@@ -38,9 +38,10 @@ import (
 // With spec.availability.updateStrategy OnDelete, a pod template change (here
 // only the image of a custom sidecar) must leave the running pod alone: same
 // pod UID, gateway container not restarted. Switching back to RollingUpdate
-// must then replace the pod with one that runs the new image. A second
-// instance with the default strategy gets the same sidecar change as a
-// control and must be replaced right away.
+// must then replace the pod with one that runs the new image, and under
+// OnDelete again, deleting the pod by hand must roll it. A second instance
+// with the default strategy gets the same sidecar change as a control and
+// must be replaced right away.
 var _ = Describe("StatefulSet update strategy (#665)", func() {
 	const (
 		oldSidecarImage = "docker.io/library/busybox:1.37"
@@ -255,6 +256,37 @@ var _ = Describe("StatefulSet update strategy (#665)", func() {
 		Expect(err).NotTo(HaveOccurred())
 		GinkgoWriter.Printf("OnDelete instance StatefulSet after switching back: updateStrategy=%s currentRevision=%s updateRevision=%s\n",
 			strategy, sts.Status.CurrentRevision, sts.Status.UpdateRevision)
+
+		By("Switching to OnDelete again together with another sidecar image change")
+		sidecars := append([]corev1.Container(nil), onDelete.Spec.Sidecars...)
+		sidecars[0].Image = oldSidecarImage
+		raw, err := json.Marshal(sidecars)
+		Expect(err).NotTo(HaveOccurred())
+		patchSpec(onDelete, `{"availability":{"updateStrategy":"OnDelete"},"sidecars":`+string(raw)+`}`)
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, stsKey(onDelete), sts)).To(Succeed())
+			g.Expect(sts.Spec.UpdateStrategy.Type).To(Equal(appsv1.OnDeleteStatefulSetStrategyType))
+			g.Expect(containerImage(&sts.Spec.Template.Spec, sidecarName)).To(Equal(oldSidecarImage))
+			g.Expect(sts.Status.ObservedGeneration).To(Equal(sts.Generation))
+			g.Expect(sts.Status.UpdateRevision).NotTo(Equal(after.Labels[appsv1.ControllerRevisionHashLabelKey]))
+		}, 2*time.Minute, 2*time.Second).Should(Succeed())
+		Eventually(func() string { return stsReadyMessage(onDelete) }, time.Minute, 2*time.Second).Should(ContainSubstring("1 of 1 pods " + olderTemplate))
+		outdated := &corev1.Pod{}
+		Expect(k8sClient.Get(ctx, podKey(onDelete), outdated)).To(Succeed())
+		Expect(outdated.UID).To(Equal(after.UID), "the pod was replaced under OnDelete")
+
+		By("Rolling the pod by deleting it")
+		Expect(k8sClient.Delete(ctx, outdated)).To(Succeed())
+		rolled := readyPod(onDelete, after.UID)
+		Expect(containerImage(&rolled.Spec, sidecarName)).To(Equal(oldSidecarImage))
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, stsKey(onDelete), sts)).To(Succeed())
+			g.Expect(rolled.Labels[appsv1.ControllerRevisionHashLabelKey]).To(Equal(sts.Status.UpdateRevision))
+			g.Expect(sts.Status.UpdatedReplicas).To(Equal(int32(1)))
+		}, 2*time.Minute, 2*time.Second).Should(Succeed())
+		Eventually(func() string { return stsReadyMessage(onDelete) }, time.Minute, 2*time.Second).ShouldNot(ContainSubstring(olderTemplate))
+		GinkgoWriter.Printf("OnDelete pod after deleting it by hand: %s; StatefulSet currentRevision=%s updateRevision=%s updatedReplicas=%d\n",
+			describePod(rolled), sts.Status.CurrentRevision, sts.Status.UpdateRevision, sts.Status.UpdatedReplicas)
 
 		By("Checking that the operator leaves the StatefulSet spec alone afterwards")
 		generation := sts.Generation
