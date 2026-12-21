@@ -320,8 +320,8 @@ func newPipScriptEnv(t *testing.T, withPython bool) *pipScriptEnv {
 		t.Fatalf("unexpected command: %v", c.Command)
 	}
 	e.script = strings.ReplaceAll(c.Command[2], "/data/", e.data+"/")
-	if strings.Contains(e.script, "/data") {
-		t.Fatalf("script still references /data after the rewrite:\n%s", e.script)
+	if n := strings.Count(c.Command[2], "/data"); n == 0 || strings.Count(e.script, e.data+"/") != n {
+		t.Fatalf("script has /data references the rewrite missed:\n%s", e.script)
 	}
 	for _, env := range c.Env {
 		if env.Name == "HOME" {
