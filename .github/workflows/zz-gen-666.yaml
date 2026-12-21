@@ -1,0 +1,253 @@
+name: Fork checks + evidence for merged pip/plugin-runtime-deps helper
+
+# Fork-only helper for stubbi/openclaw-operator#666. Not part of any PR.
+# checks:  gofmt, unit tests of the touched packages, e2e vet, lint.
+# render:  render the StatefulSet for several shapes at main (OLD_SHA) and at
+#          this branch and compare them; then run the rendered helper script
+#          with docker for several images.
+# e2e:     the new e2e spec (and the hostPath spec it touches) on kind.
+# measure: init container timings on one kind cluster, main build then branch
+#          build, same instance, same PVC, same gateway image.
+on:
+  push:
+    branches: ['gen/merge-init-helpers']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: '1.27.4'
+  OLD_SHA: c8570222c83250210d988326e5e15c53a1da8897
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: gofmt / goimports
+        run: |
+          make fmt
+          git diff > fmt.patch
+          cat fmt.patch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fmt-patch
+          path: fmt.patch
+      - name: Python on the runner
+        run: python3 --version
+      - name: New and renamed tests, verbose
+        shell: bash
+        run: |
+          go test ./internal/resources/ ./internal/webhook/ -count=1 -v \
+            -run 'PipPluginRuntimeDeps|PipUpToDate|ReservedName|InitUvPipMountFullDataVolume|PluginRuntimeDepsSymlink|InitContainerOrder|CustomInitContainers_AfterOperatorManaged|DataWriterInitContainersUseMainUID|VanillaDeployment|ConfigVolume|ConfigMapRef' 2>&1 | tee unit-verbose.log | grep -E '^(=== RUN|--- |PASS|FAIL|ok|SKIP)|_test.go' | head -300
+          exit "${PIPESTATUS[0]}"
+      - name: Unit tests (resources, webhook), full packages
+        run: go test ./internal/resources/ ./internal/webhook/ -count=1
+      - name: e2e package vet
+        run: go vet ./test/e2e/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-verbose
+          path: unit-verbose.log
+      - name: Lint
+        run: make lint
+      - name: gofmt clean
+        run: git diff --exit-code
+
+  mutations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Each deliberate regression must fail the new tests
+        shell: bash
+        run: |
+          set +e
+          tests='Pip|PluginRuntimeDeps|InitUvPip'
+          go test ./internal/resources/ -count=1 -run "$tests" || { echo "baseline failed"; exit 1; }
+          fail=0
+          for m in pip-step-fatal link-only-when-ensurepip-runs symlink-step-first skip-on-pip-version-alone \
+                   check-ignores-versions check-ignores-python-gate no-home no-tmp-mount run-as-non-root-from-pod \
+                   pull-policy-if-not-present; do
+            git checkout -q -- internal/resources/statefulset.go
+            if ! python3 hack/zz666/mutate.py "$m"; then echo "MUTATION NOT APPLIED: $m"; fail=1; continue; fi
+            out=$(go test ./internal/resources/ -count=1 -run "$tests" 2>&1)
+            rc=$?
+            failed=$(echo "$out" | grep -E '^--- FAIL' | sed 's/--- FAIL: //; s/ (.*//' | tr '\n' ' ')
+            if [ "$rc" -eq 0 ]; then echo "NOT CAUGHT: $m"; fail=1; else echo "caught: $m -> $failed"; fi
+          done | tee mutations.txt
+          git checkout -q -- internal/resources/statefulset.go
+          { echo '### mutations'; echo '```'; cat mutations.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          ! grep -q 'NOT CAUGHT\|NOT APPLIED' mutations.txt
+
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Render both trees
+        run: |
+          git worktree add /tmp/old "$OLD_SHA"
+          git worktree add /tmp/new HEAD~1
+          for t in old new; do
+            cp hack/zz666/render_dump_test.go.txt "/tmp/$t/internal/resources/zz_render_dump_test.go"
+            mkdir -p "/tmp/render/$t"
+            (cd "/tmp/$t" && RENDER_DUMP_DIR="/tmp/render/$t" go test ./internal/resources/ -run '^TestZZRenderDump$' -count=1)
+          done
+          echo "old: $(git -C /tmp/old rev-parse HEAD) new: $(git -C /tmp/new rev-parse HEAD)" | tee /tmp/render/trees.txt
+      - name: Compare
+        shell: bash
+        run: |
+          mkdir -p render-out
+          cp -r /tmp/render render-out/
+          diff -ru /tmp/render/old /tmp/render/new > render-out/render.diff || true
+          set +e
+          python3 hack/zz666/compare_render.py /tmp/render/old /tmp/render/new | tee render-out/summary.txt
+          rc=${PIPESTATUS[0]}
+          { echo '### render'; echo '```'; cat render-out/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: Run the rendered script with docker
+        if: always()
+        run: |
+          bash hack/zz666/docker_probe.sh /tmp/render/new/default.json /tmp/render/old/default.json render-out/docker 2>&1 | tee render-out/docker-probe.txt
+          { echo '### docker probe'; echo '```'; cat render-out/docker-probe.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: render
+          path: render-out/
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Tree under test
+        run: |
+          git worktree add /tmp/tree HEAD~1
+          git -C /tmp/tree log -1 --format='%H %s'
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: e2e-test
+      - name: Build and load the operator image
+        run: |
+          docker build -t ghcr.io/evidence/openclaw-operator:e2e /tmp/tree
+          kind load docker-image ghcr.io/evidence/openclaw-operator:e2e --name e2e-test
+      - name: Pre-pull test images
+        run: |
+          preload() {
+            docker pull --platform linux/amd64 "$1"
+            docker save --platform linux/amd64 "$1" | docker exec -i e2e-test-control-plane \
+              ctr --namespace=k8s.io images import --digests --snapshotter=overlayfs --platform linux/amd64 -
+          }
+          preload docker.io/library/busybox:1.37
+          preload ghcr.io/openclaw/openclaw:latest
+          docker exec e2e-test-control-plane crictl images
+          kubectl version
+      - name: Install CRDs and deploy the operator
+        run: |
+          cd /tmp/tree
+          make install
+          make deploy IMG=ghcr.io/evidence/openclaw-operator:e2e
+          kubectl wait --for=condition=available --timeout=180s deployment/openclaw-operator-controller-manager -n openclaw-operator-system
+      - name: Run the focused specs
+        shell: bash
+        run: |
+          mkdir -p obs
+          cd /tmp/tree
+          set +e
+          go test ./test/e2e/ -v -count=1 -timeout 30m -ginkgo.v \
+            -ginkgo.focus 'init-pip-plugin-runtime-deps|hostPath-backed' 2>&1 | tee "$GITHUB_WORKSPACE/obs/e2e.log"
+          rc=${PIPESTATUS[0]}
+          echo "e2e exit code: $rc"
+          exit "$rc"
+      - name: Operator logs
+        if: always()
+        run: kubectl -n openclaw-operator-system logs deploy/openclaw-operator-controller-manager --tail=300 > obs/operator.log 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e
+          path: obs/
+
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Trees
+        run: |
+          git worktree add /tmp/main "$OLD_SHA"
+          git worktree add /tmp/branch HEAD~1
+          echo "main: $(git -C /tmp/main rev-parse HEAD) branch: $(git -C /tmp/branch rev-parse HEAD)"
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: measure
+      - name: Build and load both operator images
+        run: |
+          docker build -t ghcr.io/evidence/openclaw-operator:main /tmp/main
+          docker build -t ghcr.io/evidence/openclaw-operator:branch /tmp/branch
+          kind load docker-image ghcr.io/evidence/openclaw-operator:main --name measure
+          kind load docker-image ghcr.io/evidence/openclaw-operator:branch --name measure
+      - name: Pre-pull the pod images
+        run: |
+          preload() {
+            docker pull --platform linux/amd64 "$1"
+            docker save --platform linux/amd64 "$1" | docker exec -i measure-control-plane \
+              ctr --namespace=k8s.io images import --digests --snapshotter=overlayfs --platform linux/amd64 -
+          }
+          preload docker.io/library/busybox:1.37
+          preload ghcr.io/openclaw/openclaw:latest
+          docker exec measure-control-plane crictl images
+          kubectl version
+          docker exec measure-control-plane sh -c 'nproc; free -m; cat /etc/os-release | head -2; crictl info | grep -i -m3 runtime'
+      - name: Deploy the main build
+        run: |
+          cd /tmp/main
+          make install
+          make deploy IMG=ghcr.io/evidence/openclaw-operator:main
+          kubectl wait --for=condition=available --timeout=180s deployment/openclaw-operator-controller-manager -n openclaw-operator-system
+      - name: Measure
+        run: bash hack/zz666/measure.sh ghcr.io/evidence/openclaw-operator:main ghcr.io/evidence/openclaw-operator:branch 6 measure-out
+      - name: Summary
+        if: always()
+        run: |
+          python3 hack/zz666/summarize_measure.py measure-out | tee measure-out/summary.md
+          cat measure-out/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl -n measure get pods -o wide || true
+          kubectl -n measure describe pods || true
+          kubectl -n openclaw-operator-system logs deploy/openclaw-operator-controller-manager --tail=200 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: measure
+          path: measure-out/
