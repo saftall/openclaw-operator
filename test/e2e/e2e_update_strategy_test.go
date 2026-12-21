@@ -111,9 +111,9 @@ var _ = Describe("StatefulSet update strategy (#665)", func() {
 		return nil
 	}
 
-	containerImage := func(spec *corev1.PodSpec, name string) string {
+	sidecarImage := func(spec *corev1.PodSpec) string {
 		for i := range spec.Containers {
-			if spec.Containers[i].Name == name {
+			if spec.Containers[i].Name == sidecarName {
 				return spec.Containers[i].Image
 			}
 		}
@@ -152,7 +152,7 @@ var _ = Describe("StatefulSet update strategy (#665)", func() {
 		return fmt.Sprintf("uid=%s revision=%s gatewayStartedAt=%s gatewayRestarts=%d sidecarImage=%s",
 			pod.UID, pod.Labels[appsv1.ControllerRevisionHashLabelKey],
 			gateway.State.Running.StartedAt.UTC().Format(time.RFC3339), gateway.RestartCount,
-			containerImage(&pod.Spec, sidecarName))
+			sidecarImage(&pod.Spec))
 	}
 
 	patchSpec := func(instance *openclawv1alpha1.OpenClawInstance, spec string) {
@@ -205,7 +205,7 @@ var _ = Describe("StatefulSet update strategy (#665)", func() {
 		sts := &appsv1.StatefulSet{}
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, stsKey(onDelete), sts)).To(Succeed())
-			g.Expect(containerImage(&sts.Spec.Template.Spec, sidecarName)).To(Equal(newSidecarImage))
+			g.Expect(sidecarImage(&sts.Spec.Template.Spec)).To(Equal(newSidecarImage))
 			g.Expect(sts.Status.ObservedGeneration).To(Equal(sts.Generation))
 			g.Expect(sts.Status.UpdateRevision).NotTo(Equal(before.Labels[appsv1.ControllerRevisionHashLabelKey]))
 		}, 2*time.Minute, 2*time.Second).Should(Succeed())
@@ -218,7 +218,7 @@ var _ = Describe("StatefulSet update strategy (#665)", func() {
 			g.Expect(k8sClient.Get(ctx, podKey(onDelete), pod)).To(Succeed())
 			g.Expect(pod.UID).To(Equal(before.UID), "the pod was replaced")
 			g.Expect(pod.DeletionTimestamp).To(BeNil(), "the pod is being deleted")
-			g.Expect(containerImage(&pod.Spec, sidecarName)).To(Equal(oldSidecarImage))
+			g.Expect(sidecarImage(&pod.Spec)).To(Equal(oldSidecarImage))
 			gateway := containerStatus(pod, gatewayName)
 			g.Expect(gateway).NotTo(BeNil())
 			g.Expect(gateway.RestartCount).To(Equal(gatewayBefore.RestartCount), "the gateway restarted")
@@ -234,14 +234,14 @@ var _ = Describe("StatefulSet update strategy (#665)", func() {
 
 		By("Checking that the control pod was replaced with the new sidecar image")
 		controlAfter := readyPod(control, controlBefore.UID)
-		Expect(containerImage(&controlAfter.Spec, sidecarName)).To(Equal(newSidecarImage))
+		Expect(sidecarImage(&controlAfter.Spec)).To(Equal(newSidecarImage))
 		GinkgoWriter.Printf("control pod %s after the sidecar change: %s\n", time.Since(changedAt).Round(time.Second), describePod(controlAfter))
 
 		By("Switching the OnDelete instance back to RollingUpdate")
 		switchedAt := time.Now()
 		patchSpec(onDelete, `{"availability":{"updateStrategy":"RollingUpdate"}}`)
 		after := readyPod(onDelete, before.UID)
-		Expect(containerImage(&after.Spec, sidecarName)).To(Equal(newSidecarImage))
+		Expect(sidecarImage(&after.Spec)).To(Equal(newSidecarImage))
 		GinkgoWriter.Printf("OnDelete instance pod %s after switching back: %s\n", time.Since(switchedAt).Round(time.Second), describePod(after))
 
 		By("Checking that the StatefulSet finished the rollout")
@@ -257,16 +257,13 @@ var _ = Describe("StatefulSet update strategy (#665)", func() {
 		GinkgoWriter.Printf("OnDelete instance StatefulSet after switching back: updateStrategy=%s currentRevision=%s updateRevision=%s\n",
 			strategy, sts.Status.CurrentRevision, sts.Status.UpdateRevision)
 
-		By("Switching to OnDelete again together with another sidecar image change")
-		sidecars := append([]corev1.Container(nil), onDelete.Spec.Sidecars...)
-		sidecars[0].Image = oldSidecarImage
-		raw, err := json.Marshal(sidecars)
-		Expect(err).NotTo(HaveOccurred())
-		patchSpec(onDelete, `{"availability":{"updateStrategy":"OnDelete"},"sidecars":`+string(raw)+`}`)
+		By("Switching to OnDelete again, then changing the sidecar image back")
+		patchSpec(onDelete, `{"availability":{"updateStrategy":"OnDelete"}}`)
+		setSidecarImage(onDelete, oldSidecarImage)
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, stsKey(onDelete), sts)).To(Succeed())
 			g.Expect(sts.Spec.UpdateStrategy.Type).To(Equal(appsv1.OnDeleteStatefulSetStrategyType))
-			g.Expect(containerImage(&sts.Spec.Template.Spec, sidecarName)).To(Equal(oldSidecarImage))
+			g.Expect(sidecarImage(&sts.Spec.Template.Spec)).To(Equal(oldSidecarImage))
 			g.Expect(sts.Status.ObservedGeneration).To(Equal(sts.Generation))
 			g.Expect(sts.Status.UpdateRevision).NotTo(Equal(after.Labels[appsv1.ControllerRevisionHashLabelKey]))
 		}, 2*time.Minute, 2*time.Second).Should(Succeed())
@@ -278,7 +275,7 @@ var _ = Describe("StatefulSet update strategy (#665)", func() {
 		By("Rolling the pod by deleting it")
 		Expect(k8sClient.Delete(ctx, outdated)).To(Succeed())
 		rolled := readyPod(onDelete, after.UID)
-		Expect(containerImage(&rolled.Spec, sidecarName)).To(Equal(oldSidecarImage))
+		Expect(sidecarImage(&rolled.Spec)).To(Equal(oldSidecarImage))
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, stsKey(onDelete), sts)).To(Succeed())
 			g.Expect(rolled.Labels[appsv1.ControllerRevisionHashLabelKey]).To(Equal(sts.Status.UpdateRevision))
