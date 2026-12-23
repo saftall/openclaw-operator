@@ -87,10 +87,15 @@ func TestZZSelfConfigRace(t *testing.T) {
 		for i := 0; i < n; i++ {
 			name := fmt.Sprintf("i-%d", i)
 			prepare(name)
-			must(c.Create(ctx, &openclawv1alpha1.OpenClawSelfConfig{
+			sc := &openclawv1alpha1.OpenClawSelfConfig{
 				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 				Spec:       openclawv1alpha1.OpenClawSelfConfigSpec{InstanceRef: name, AddSkills: []string{"race-skill"}},
-			}))
+			}
+			must(c.Create(ctx, sc))
+			// One request at a time: a backlog in the controller's queue would give the cache time to catch up.
+			for end := time.Now().Add(10 * time.Second); sc.Status.Phase == "" && time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
+				must(c.Get(ctx, client.ObjectKeyFromObject(sc), sc))
+			}
 		}
 		counts := map[string]int{}
 		for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
