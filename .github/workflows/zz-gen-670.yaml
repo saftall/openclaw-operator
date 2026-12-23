@@ -1,0 +1,39 @@
+# Fork-only evidence helper. Not part of any PR.
+name: Fork evidence for the self-config parent read
+'on':
+  push:
+    branches: ['gen/selfconfig-670']
+permissions:
+  contents: read
+env:
+  GO_VERSION: 1.27.4
+  BASE_SHA: 0a456eb5a648471448adb947956fc6d97da5f13b
+jobs:
+  race:
+    name: race ${{ matrix.tree }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [main, branch]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Tree under test
+        run: |
+          if [ "${{ matrix.tree }}" = main ]; then git worktree add /tmp/tree "$BASE_SHA"; echo "TREE=/tmp/tree" >> "$GITHUB_ENV"; else echo "TREE=$PWD" >> "$GITHUB_ENV"; fi
+      - name: Count the outcomes, three rounds
+        shell: bash
+        run: |
+          cp .github/zz670/zz_selfconfig_race_test.go.txt "$TREE/internal/controller/zz_selfconfig_race_test.go"
+          cd "$TREE" && git rev-parse HEAD
+          make envtest
+          export KUBEBUILDER_ASSETS="$(bin/setup-envtest use 1.35.x --bin-dir "$PWD/bin" -p path || bin/setup-envtest use --bin-dir "$PWD/bin" -p path)"
+          go test ./internal/controller/ -run '^TestZZSelfConfigRace$' -count=3 -v 2>&1 | tee race.log | grep -E '^RACE|^(---|ok|FAIL|panic)|Fatal|_test.go:'
+          { echo "### ${{ matrix.tree }}"; echo '```'; grep '^RACE' race.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          grep -q '^RACE' race.log
