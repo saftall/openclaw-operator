@@ -10,13 +10,16 @@ env:
   BASE_SHA: 0a456eb5a648471448adb947956fc6d97da5f13b
 jobs:
   race:
-    name: race ${{ matrix.tree }}
+    name: race ${{ matrix.tree }} load ${{ matrix.load }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         tree: [main, branch]
+        load: [0, 6]
+    env:
+      RACE_LOAD: ${{ matrix.load }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,7 +38,7 @@ jobs:
           make envtest
           export KUBEBUILDER_ASSETS="$(bin/setup-envtest use 1.35.x --bin-dir "$PWD/bin" -p path || bin/setup-envtest use --bin-dir "$PWD/bin" -p path)"
           go test ./internal/controller/ -run '^TestZZSelfConfigRace$' -count=3 -v 2>&1 | tee race.log | grep -E '^RACE|^(---|ok|FAIL|panic)|Fatal|_test.go:'
-          { echo "### ${{ matrix.tree }}"; echo '```'; grep '^RACE' race.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### ${{ matrix.tree }}, load ${{ matrix.load }}"; echo '```'; grep '^RACE' race.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           grep -q '^RACE' race.log
 
   control:
