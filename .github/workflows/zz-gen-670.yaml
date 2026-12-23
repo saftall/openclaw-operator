@@ -37,3 +37,69 @@ jobs:
           go test ./internal/controller/ -run '^TestZZSelfConfigRace$' -count=3 -v 2>&1 | tee race.log | grep -E '^RACE|^(---|ok|FAIL|panic)|Fatal|_test.go:'
           { echo "### ${{ matrix.tree }}"; echo '```'; grep '^RACE' race.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           grep -q '^RACE' race.log
+
+  control:
+    name: control (cached read put back)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Undo only the read, keep the tests
+        run: |
+          sed -i 's/r\.APIReader\.Get(ctx, types/r.Get(ctx, types/' internal/controller/openclawselfconfig_controller.go
+          git diff | tee control.diff
+          test "$(git diff --numstat | cut -f1,2)" = "$(printf '1\t1')"
+      - name: The three new tests must fail, nothing else in the self-config specs
+        shell: bash
+        run: |
+          make envtest
+          export KUBEBUILDER_ASSETS="$(bin/setup-envtest use 1.31.0 --bin-dir "$PWD/bin" -p path)"
+          set +e
+          go test ./internal/controller/ -count=1 -v -run 'TestControllers|TestSelfConfigParentReadErrorIsNotTerminal' -ginkgo.no-color -ginkgo.focus 'OpenClawSelfConfig' > control.log 2>&1
+          set -e
+          { echo '### control'; echo '```'; sed -n '/Summarizing/,$p' control.log | grep -E '\[FAIL\]'; grep -E '^Ran |Passed|^--- (FAIL|PASS)' control.log; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$(sed -n '/Summarizing/,$p' control.log | grep -c '\[FAIL\]')" = 2
+          grep -q -- '--- FAIL: TestSelfConfigParentReadErrorIsNotTerminal' control.log
+
+  together:
+    name: together ${{ matrix.tree }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [main, branch]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Tree under test
+        run: |
+          if [ "${{ matrix.tree }}" = main ]; then git worktree add /tmp/tree "$BASE_SHA"; echo "TREE=/tmp/tree" >> "$GITHUB_ENV"; else echo "TREE=$PWD" >> "$GITHUB_ENV"; fi
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: together
+      - name: Build, load and deploy the operator
+        run: |
+          cd "$TREE" && git rev-parse HEAD
+          docker build -t ghcr.io/evidence/openclaw-operator:t .
+          kind load docker-image ghcr.io/evidence/openclaw-operator:t --name together
+          make install
+          make deploy IMG=ghcr.io/evidence/openclaw-operator:t
+          kubectl wait --for=condition=available --timeout=180s deployment/openclaw-operator-controller-manager -n openclaw-operator-system
+      - name: Instance and request in one manifest
+        run: |
+          kubectl version
+          bash .github/zz670/together.sh "${{ matrix.tree }}" out 100
+          { echo '### together ${{ matrix.tree }}'; echo '```'; cat out/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: together-${{ matrix.tree }}
+          path: out/
