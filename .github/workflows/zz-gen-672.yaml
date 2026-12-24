@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [fix, control]
+        variant: [fix, control, control-size]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -52,6 +52,16 @@ jobs:
         run: |
           sed -i 's/if isRetryableApplyError(applyErr) {/if false {/' internal/controller/openclawselfconfig_controller.go
           git diff --stat; test "$(git diff --numstat | cut -f1,2)" = "$(printf '1\t1')"
+      - name: Control, without the size check
+        if: matrix.variant == 'control-size'
+        run: |
+          sed -i 's/if strings.Contains(status.Status().Message, etcdRequestTooLarge) {/if strings.Contains("", etcdRequestTooLarge) {/' internal/controller/selfconfig_apply.go
+          git diff --stat; test "$(git diff --numstat | cut -f1,2)" = "$(printf '1\t1')"
+      - name: Shorter waits for the controls
+        if: matrix.variant != 'fix'
+        run: |
+          sed -i 's/timeout  = 60 \* time.Second/timeout  = 12 * time.Second/' internal/controller/openclawselfconfig_controller_test.go
+          grep -q 'timeout  = 12' internal/controller/openclawselfconfig_controller_test.go
       - name: Self-config specs
         shell: bash
         run: |
@@ -61,10 +71,14 @@ jobs:
           fails=0
           for i in $(seq 1 $rounds); do
             go test ./internal/controller/ -count=1 -v -run 'TestControllers|TestSelfConfig|TestIsRetryableApplyError' -ginkgo.no-color -ginkgo.focus 'OpenClawSelfConfig' > "specs-$i.log" 2>&1 || fails=$((fails + 1))
-            echo "round $i"; sed -n '/Summarizing/,$p' "specs-$i.log" | grep -E '\[FAIL\]'; grep -E '^Ran |Passed|^--- (FAIL|PASS)' "specs-$i.log"
+            echo "round $i"; sed -n '/Summarizing/,$p' "specs-$i.log" | grep -E '\[FAIL\]' || true; grep -E '^Ran |Passed|^--- (FAIL|PASS)' "specs-$i.log" || true
           done | tee out.txt
           { echo '### specs ${{ matrix.variant }}'; echo '```'; cat out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          if [ "${{ matrix.variant }}" = fix ]; then ! grep -qE '\[FAIL\]|--- FAIL' out.txt; else test "$(grep -c '\[FAIL\]' out.txt)" = 5; fi
+          case "${{ matrix.variant }}" in
+            fix) test "$(grep -c '^round' out.txt)" = 5; test "$(grep -c '^--- PASS: TestControllers' out.txt)" = 5; if grep -qE '\[FAIL\]|--- FAIL' out.txt; then exit 1; fi ;;
+            control) test "$(grep -c '\[FAIL\]' out.txt)" = 5 ;;
+            control-size) test "$(grep -c '\[FAIL\]' out.txt)" = 1; grep -q 'too large to store' out.txt; grep -q -- '--- FAIL: TestIsRetryableApplyError' out.txt ;;
+          esac
 
   outage:
     name: outage ${{ matrix.tree }}

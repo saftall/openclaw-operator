@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -109,6 +110,46 @@ func TestZZApplyCodes(t *testing.T) {
 		}
 		show(tc.name, apply("parent", nil, raw["spec"].(map[string]interface{})))
 	}
+
+	// A request that makes the instance too large to store. Each object fits on its own.
+	big := func(n int) map[string]string { return map[string]string{fmt.Sprintf("big-%d.md", n): strings.Repeat("x", 900*1024)} }
+	send := func(name string, spec openclawv1alpha1.OpenClawSelfConfigSpec) error {
+		sc := &openclawv1alpha1.OpenClawSelfConfig{Spec: spec}
+		live := &openclawv1alpha1.OpenClawInstance{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(parent), live); err != nil {
+			t.Fatal(err)
+		}
+		for _, skill := range spec.RemoveSkills {
+			mf := live.GetManagedFields()
+			fmt.Printf("CODE %-46s warning=%q\n", name+", before the apply", checkRemovalOwnership(skill, "skill", extractOwnedSkills(mf),
+				func(n string) string { return findSkillFieldManager(mf, n) }))
+		}
+		as, err := buildApplySpec(live, sc, determineActions(sc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&openclawv1alpha1.OpenClawInstance{Spec: *as})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return apply("parent", nil, raw["spec"].(map[string]interface{}))
+	}
+	req := &openclawv1alpha1.OpenClawSelfConfig{ObjectMeta: metav1.ObjectMeta{Name: "big", Namespace: "default"},
+		Spec: openclawv1alpha1.OpenClawSelfConfigSpec{InstanceRef: "parent", AddWorkspaceFiles: big(1)}}
+	show("too large: creating the 900 KiB request", c.Create(ctx, req))
+	show("too large: first 900 KiB file", send("", openclawv1alpha1.OpenClawSelfConfigSpec{AddWorkspaceFiles: big(1)}))
+	show("too large: second 900 KiB file", send("", openclawv1alpha1.OpenClawSelfConfigSpec{AddWorkspaceFiles: big(2)}))
+	more := big(2)
+	for k, v := range big(3) {
+		more[k] = v
+	}
+	more["big-4.md"] = strings.Repeat("x", 900*1024)
+	show("too large: three more files, over the body limit", send("", openclawv1alpha1.OpenClawSelfConfigSpec{AddWorkspaceFiles: more}))
+
+	// A removal that landed although its answer was lost, and the retry.
+	show("removal: add the skill", send("", openclawv1alpha1.OpenClawSelfConfigSpec{AddSkills: []string{"tmp"}}))
+	show("removal: first try", send("removal: first try", openclawv1alpha1.OpenClawSelfConfigSpec{RemoveSkills: []string{"tmp"}}))
+	show("removal: retry", send("removal: retry", openclawv1alpha1.OpenClawSelfConfigSpec{RemoveSkills: []string{"tmp"}}))
 
 	// The parent is deleted between the read and the apply.
 	empty := map[string]interface{}{"skills": []interface{}{"a"}}
