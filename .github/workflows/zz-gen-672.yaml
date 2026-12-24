@@ -1,0 +1,101 @@
+# Fork-only evidence helper. Not part of any PR.
+name: Fork evidence for the self-config apply retry
+'on':
+  push:
+    branches: ['gen/selfconfig-672']
+permissions:
+  contents: read
+env:
+  GO_VERSION: 1.27.4
+  BASE_SHA: 5585af3f1dbac16768e942906b71afc6c559623a
+jobs:
+  codes:
+    name: codes (API server ${{ matrix.k8s }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        k8s: ['1.31.0', '1.35.x']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Ask the API server
+        shell: bash
+        run: |
+          cp .github/zz672/zz_apply_codes_test.go.txt internal/controller/zz_apply_codes_test.go
+          make envtest
+          export KUBEBUILDER_ASSETS="$(bin/setup-envtest use ${{ matrix.k8s }} --bin-dir "$PWD/bin" -p path)"
+          echo "assets: $KUBEBUILDER_ASSETS"
+          go test ./internal/controller/ -run '^TestZZApplyCodes$' -count=1 -v > codes.log 2>&1; rc=$?
+          grep -E '^CODE|^(---|ok|FAIL|panic)|_test.go:' codes.log
+          { echo '### codes ${{ matrix.k8s }}'; echo '```'; grep '^CODE' codes.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
+  specs:
+    name: specs ${{ matrix.variant }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [fix, control]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Control, every apply error is terminal again
+        if: matrix.variant == 'control'
+        run: |
+          sed -i 's/if isRetryableApplyError(applyErr) {/if false {/' internal/controller/openclawselfconfig_controller.go
+          git diff --stat; test "$(git diff --numstat | cut -f1,2)" = "$(printf '1\t1')"
+      - name: Self-config specs
+        shell: bash
+        run: |
+          make envtest
+          export KUBEBUILDER_ASSETS="$(bin/setup-envtest use 1.31.0 --bin-dir "$PWD/bin" -p path)"
+          rounds=1; [ "${{ matrix.variant }}" = fix ] && rounds=5
+          fails=0
+          for i in $(seq 1 $rounds); do
+            go test ./internal/controller/ -count=1 -v -run 'TestControllers|TestSelfConfig|TestIsRetryableApplyError' -ginkgo.no-color -ginkgo.focus 'OpenClawSelfConfig' > "specs-$i.log" 2>&1 || fails=$((fails + 1))
+            echo "round $i"; sed -n '/Summarizing/,$p' "specs-$i.log" | grep -E '\[FAIL\]'; grep -E '^Ran |Passed|^--- (FAIL|PASS)' "specs-$i.log"
+          done | tee out.txt
+          { echo '### specs ${{ matrix.variant }}'; echo '```'; cat out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ matrix.variant }}" = fix ]; then ! grep -qE '\[FAIL\]|--- FAIL' out.txt; else test "$(grep -c '\[FAIL\]' out.txt)" = 5; fi
+
+  outage:
+    name: outage ${{ matrix.tree }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [main, branch]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tree under test
+        run: |
+          if [ "${{ matrix.tree }}" = main ]; then git worktree add /tmp/tree "$BASE_SHA"; echo "TREE=/tmp/tree" >> "$GITHUB_ENV"; else echo "TREE=$PWD" >> "$GITHUB_ENV"; fi
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: outage
+      - name: Build, load and deploy the operator
+        run: |
+          cd "$TREE" && git rev-parse HEAD
+          docker build -t ghcr.io/evidence/openclaw-operator:t .
+          kind load docker-image ghcr.io/evidence/openclaw-operator:t --name outage
+          make install
+          make deploy IMG=ghcr.io/evidence/openclaw-operator:t
+          kubectl wait --for=condition=available --timeout=180s deployment/openclaw-operator-controller-manager -n openclaw-operator-system
+      - name: Outage
+        run: |
+          bash .github/zz672/outage.sh "${{ matrix.tree }}" out
+          { echo '### outage ${{ matrix.tree }}'; echo '```'; cat out/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

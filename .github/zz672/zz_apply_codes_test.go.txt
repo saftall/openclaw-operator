@@ -1,0 +1,120 @@
+package controller
+
+// Fork-only evidence helper, never part of a pull request.
+// Asks a real API server how it answers applies, and what a self-config request can turn into. Prints one line per case.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	openclawv1alpha1 "github.com/paperclipinc/openclaw-operator/api/v1alpha1"
+)
+
+func TestZZApplyCodes(t *testing.T) {
+	ctx := context.Background()
+	env := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "config", "crd", "bases")}}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = env.Stop() }()
+	if err := openclawv1alpha1.AddToScheme(scheme.Scheme); err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.New(cfg, client.Options{Scheme: scheme.Scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := &openclawv1alpha1.OpenClawInstance{
+		ObjectMeta: metav1.ObjectMeta{Name: "parent", Namespace: "default"},
+		Spec:       openclawv1alpha1.OpenClawInstanceSpec{Skills: []string{"existing-skill"}},
+	}
+	if err := c.Create(ctx, parent); err != nil {
+		t.Fatal(err)
+	}
+	show := func(name string, err error) {
+		var status apierrors.APIStatus
+		switch {
+		case err == nil:
+			fmt.Printf("CODE %-46s ok\n", name)
+		case errors.As(err, &status):
+			m := err.Error()
+			if len(m) > 230 {
+				m = m[:230] + "..."
+			}
+			fmt.Printf("CODE %-46s %d reason=%q %s\n", name, status.Status().Code, status.Status().Reason, m)
+		default:
+			fmt.Printf("CODE %-46s no API status: %v\n", name, err)
+		}
+	}
+	apply := func(name string, meta, spec map[string]interface{}) error {
+		m := map[string]interface{}{"name": name, "namespace": "default"}
+		for k, v := range meta {
+			m[k] = v
+		}
+		obj := &unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": openclawv1alpha1.GroupVersion.String(), "kind": "OpenClawInstance", "metadata": m, "spec": spec,
+		}}
+		return c.Patch(ctx, obj, client.Apply, client.FieldOwner(SelfConfigFieldManager), client.ForceOwnership)
+	}
+	list := func(n int) (l []interface{}) {
+		for i := 0; i < n; i++ {
+			l = append(l, fmt.Sprintf("s-%d", i))
+		}
+		return l
+	}
+
+	// Raw applies, to see the API server's own codes.
+	show("raw: 21 skills (max 20)", apply("parent", nil, map[string]interface{}{"skills": list(21)}))
+	show("raw: duplicate skill", apply("parent", nil, map[string]interface{}{"skills": []interface{}{"a", "a"}}))
+	show("raw: wrong type", apply("parent", nil, map[string]interface{}{"skills": "a"}))
+
+	// What the controller sends for odd but accepted self-config requests.
+	env3 := []openclawv1alpha1.SelfConfigEnvVar{{Name: "A", Value: "1"}, {Name: "A", Value: "2"}, {Name: "bad name", Value: "x"}}
+	for _, tc := range []struct {
+		name string
+		spec openclawv1alpha1.OpenClawSelfConfigSpec
+	}{
+		{"request: same skill twice", openclawv1alpha1.OpenClawSelfConfigSpec{AddSkills: []string{"b", "b", ""}}},
+		{"request: skill added and removed", openclawv1alpha1.OpenClawSelfConfigSpec{AddSkills: []string{"b"}, RemoveSkills: []string{"b", "nope"}}},
+		{"request: same env var twice, odd name", openclawv1alpha1.OpenClawSelfConfigSpec{AddEnvVars: env3}},
+		{"request: config with null, number, nested list", openclawv1alpha1.OpenClawSelfConfigSpec{ConfigPatch: &openclawv1alpha1.RawConfig{
+			RawExtension: runtime.RawExtension{Raw: []byte(`{"a":null,"b":1.5,"c":[[1,"x",null],{"d":[]}]}`)}}}},
+		{"request: odd file names", openclawv1alpha1.OpenClawSelfConfigSpec{AddWorkspaceFiles: map[string]string{"a/b": "x", "": "y", "ü.md": "z"}}},
+	} {
+		sc := &openclawv1alpha1.OpenClawSelfConfig{Spec: tc.spec}
+		live := &openclawv1alpha1.OpenClawInstance{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(parent), live); err != nil {
+			t.Fatal(err)
+		}
+		spec, err := buildApplySpec(live, sc, determineActions(sc))
+		if err != nil {
+			fmt.Printf("CODE %-46s refused before the apply: %v\n", tc.name, err)
+			continue
+		}
+		raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&openclawv1alpha1.OpenClawInstance{Spec: *spec})
+		if err != nil {
+			t.Fatal(err)
+		}
+		show(tc.name, apply("parent", nil, raw["spec"].(map[string]interface{})))
+	}
+
+	// The parent is deleted between the read and the apply.
+	empty := map[string]interface{}{"skills": []interface{}{"a"}}
+	show("parent gone, apply without uid", apply("gone", nil, empty))
+	got := &openclawv1alpha1.OpenClawInstance{}
+	err = c.Get(ctx, client.ObjectKey{Namespace: "default", Name: "gone"}, got)
+	fmt.Printf("CODE %-46s %v\n", "parent gone, exists again after that apply", err == nil)
+	show("parent gone, apply with its uid", apply("gone-2", map[string]interface{}{"uid": string(parent.UID)}, empty))
+}
