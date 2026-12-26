@@ -1,0 +1,115 @@
+package controller
+
+// Fork-only evidence helper, never part of a pull request.
+// Asks a real API server how it answers applies to a parent that is there, gone or replaced. Prints one line per case.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	openclawv1alpha1 "github.com/paperclipinc/openclaw-operator/api/v1alpha1"
+)
+
+func TestZZUIDProbe(t *testing.T) {
+	ctx := context.Background()
+	env := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "config", "crd", "bases")}}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = env.Stop() }()
+	if err := openclawv1alpha1.AddToScheme(scheme.Scheme); err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.New(cfg, client.Options{Scheme: scheme.Scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(name string) types.UID {
+		in := &openclawv1alpha1.OpenClawInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			Spec:       openclawv1alpha1.OpenClawInstanceSpec{Skills: []string{"existing-skill"}},
+		}
+		if err := c.Create(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+		return in.UID
+	}
+	remove := func(name string) {
+		if err := c.Delete(ctx, &openclawv1alpha1.OpenClawInstance{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := func(name string) string {
+		in := &openclawv1alpha1.OpenClawInstance{}
+		err := c.Get(ctx, client.ObjectKey{Namespace: "default", Name: name}, in)
+		if apierrors.IsNotFound(err) {
+			return "no instance"
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var managers []string
+		uidField := false
+		for _, e := range in.ManagedFields {
+			managers = append(managers, e.Manager)
+			if e.FieldsV1 != nil && strings.Contains(string(e.FieldsV1.Raw), "f:uid") {
+				uidField = true
+			}
+		}
+		return fmt.Sprintf("skills=%v generation=%d managers=%v uidInManagedFields=%v", in.Spec.Skills, in.Generation, managers, uidField)
+	}
+	apply := func(label, name string, uid types.UID) {
+		m := map[string]interface{}{"name": name, "namespace": "default"}
+		if uid != "" {
+			m["uid"] = string(uid)
+		}
+		err := c.Patch(ctx, &unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": openclawv1alpha1.GroupVersion.String(), "kind": "OpenClawInstance", "metadata": m,
+			"spec": map[string]interface{}{"skills": []interface{}{"existing-skill", "new-skill"}},
+		}}, client.Apply, client.FieldOwner(SelfConfigFieldManager), client.ForceOwnership)
+		var status apierrors.APIStatus
+		switch {
+		case err == nil:
+			fmt.Printf("UID %-28s ok\n", label)
+		case errors.As(err, &status):
+			var causes []string
+			if d := status.Status().Details; d != nil {
+				for _, cause := range d.Causes {
+					causes = append(causes, fmt.Sprintf("%s(%s)", cause.Field, cause.Type))
+				}
+			}
+			fmt.Printf("UID %-28s %d %s causes=%v retryable=%v: %s\n", label, status.Status().Code, status.Status().Reason, causes, isRetryableApplyError(err), err)
+		default:
+			fmt.Printf("UID %-28s no API status: %v\n", label, err)
+		}
+		fmt.Printf("UID %-28s afterwards: %s\n", "", state(name))
+	}
+
+	uid := create("same")
+	apply("same parent, its UID", "same", uid)
+	apply("same parent, again", "same", uid)
+
+	uid = create("deleted")
+	remove("deleted")
+	apply("deleted, its UID", "deleted", uid)
+	apply("deleted, no UID", "deleted", "")
+
+	uid = create("replaced")
+	remove("replaced")
+	create("replaced")
+	apply("replaced, the old UID", "replaced", uid)
+	apply("replaced, no UID", "replaced", "")
+}

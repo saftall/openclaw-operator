@@ -1,0 +1,116 @@
+# Fork-only evidence helper. Not part of any PR.
+name: Fork evidence for the self-config parent UID
+'on':
+  push:
+    branches: ['gen/selfconfig-675']
+permissions:
+  contents: read
+env:
+  BASE_SHA: 6594d8d915f9914f16ef8c1f3de391f3a1d50c0d
+jobs:
+  answers:
+    name: answers (API server ${{ matrix.k8s }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        k8s: ['1.31.0', '1.35.x']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Ask the API server
+        shell: bash
+        run: |
+          cp .github/zz675/zz_uid_probe_test.go.txt internal/controller/zz_uid_probe_test.go
+          make envtest
+          export KUBEBUILDER_ASSETS="$(bin/setup-envtest use ${{ matrix.k8s }} --bin-dir "$PWD/bin" -p path)"
+          echo "assets: $KUBEBUILDER_ASSETS"
+          rc=0; go test ./internal/controller/ -run '^TestZZUIDProbe$' -count=1 -v > uid.log 2>&1 || rc=$?
+          grep -E '^UID|^(---|ok|FAIL|panic)|_test.go:' uid.log || tail -50 uid.log
+          { echo '### answers ${{ matrix.k8s }}'; echo '```'; grep '^UID' uid.log || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
+  specs:
+    name: specs ${{ matrix.variant }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [fix, control-uid, control-bind, control-cause]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Control, the apply has no UID
+        if: matrix.variant == 'control-uid'
+        run: |
+          sed -i '/^\t\t\tUID: instance.UID,$/d' internal/controller/openclawselfconfig_controller.go
+          git diff --stat; test "$(git diff --numstat | cut -f1,2)" = "$(printf '0\t1')"
+      - name: Control, a retry does not look at the bound parent
+        if: matrix.variant == 'control-bind'
+        run: |
+          sed -i 's/uid != "" \&\& uid != instance.UID {/uid != "" \&\& false {/' internal/controller/openclawselfconfig_controller.go
+          git diff --stat; test "$(git diff --numstat | cut -f1,2)" = "$(printf '1\t1')"
+      - name: Control, a changed UID is an ordinary rejection
+        if: matrix.variant == 'control-cause'
+        run: |
+          sed -i 's/if cause.Field == "metadata.uid" {/if cause.Field == "never" {/' internal/controller/selfconfig_apply.go
+          git diff --stat; test "$(git diff --numstat | cut -f1,2)" = "$(printf '1\t1')"
+      - name: Self-config specs
+        shell: bash
+        run: |
+          make envtest
+          export KUBEBUILDER_ASSETS="$(bin/setup-envtest use 1.31.0 --bin-dir "$PWD/bin" -p path)"
+          rounds=1; [ "${{ matrix.variant }}" = fix ] && rounds=5
+          for i in $(seq 1 $rounds); do
+            go test ./internal/controller/ -count=1 -v -run 'TestControllers|TestSelfConfig|TestIsRetryableApplyError' -ginkgo.no-color -ginkgo.focus 'OpenClawSelfConfig' > "specs-$i.log" 2>&1 || true
+            echo "round $i"; sed -n '/Summarizing/,$p' "specs-$i.log" | grep -E '\[FAIL\]' || true; grep -E '^Ran |Passed|^ *--- (FAIL|PASS)' "specs-$i.log" | grep -vE '^ +--- PASS' || true
+          done | tee out.txt
+          grep -hE '^\s+(Expected|to equal|<string>|the apply should)' -A1 specs-1.log | head -40 || true
+          { echo '### specs ${{ matrix.variant }}'; echo '```'; cat out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          n=$(grep -c '\[FAIL\]' out.txt || true)
+          case "${{ matrix.variant }}" in
+            fix) test "$(grep -c '^--- PASS: TestControllers' out.txt)" = 5; test "$n" = 0; if grep -q -- '--- FAIL' out.txt; then exit 1; fi ;;
+            control-uid) test "$n" = 2; grep '\[FAIL\]' out.txt | grep -q 'deleted before the apply'; grep '\[FAIL\]' out.txt | grep -q 'replaced before the apply' ;;
+            control-bind) test "$n" = 2; grep '\[FAIL\]' out.txt | grep -q 'replaced before the apply'; grep '\[FAIL\]' out.txt | grep -q 'replaced before a retry' ;;
+            control-cause) test "$n" = 1; grep '\[FAIL\]' out.txt | grep -q 'replaced before the apply'; grep -q -- '--- FAIL: TestIsRetryableApplyError' out.txt ;;
+          esac
+
+  replace:
+    name: replace ${{ matrix.tree }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [main, branch]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tree under test
+        run: |
+          if [ "${{ matrix.tree }}" = main ]; then git worktree add /tmp/tree "$BASE_SHA"; echo "TREE=/tmp/tree" >> "$GITHUB_ENV"; else echo "TREE=$PWD" >> "$GITHUB_ENV"; fi
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: replace
+      - name: Build, load and deploy the operator
+        run: |
+          cd "$TREE" && git rev-parse HEAD
+          docker build -t ghcr.io/evidence/openclaw-operator:t .
+          kind load docker-image ghcr.io/evidence/openclaw-operator:t --name replace
+          make install
+          make deploy IMG=ghcr.io/evidence/openclaw-operator:t
+          kubectl wait --for=condition=available --timeout=180s deployment/openclaw-operator-controller-manager -n openclaw-operator-system
+      - name: Replace an instance while its request waits
+        run: |
+          bash .github/zz675/replace.sh "${{ matrix.tree }}" out
+          { echo '### replace ${{ matrix.tree }}'; echo '```'; cat out/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
