@@ -1,0 +1,150 @@
+# Fork-only evidence helper. Not part of any PR.
+name: Fork evidence for the namespace-aware fixOwnership default
+'on':
+  push:
+    branches: ['gen/data-owner-pss']
+permissions:
+  contents: read
+env:
+  MAIN_SHA: 3c644a5a0f14bc13034a9f2d6a7b808104c738f4
+  GW_TAG: 2026.9.4
+  KIND_NODE: ev-control-plane
+jobs:
+  generated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Regenerate everything and compare
+        run: |
+          make generate manifests sync-chart-crds sync-bundle-crds api-docs
+          git status --short
+          git diff | head -200
+          git checkout -q -- bundle/manifests/openclaw.rocks_openclawinstances.yaml  # one older difference, the same on main (JSON5 text)
+          git diff --exit-code
+
+  specs:
+    name: specs ${{ matrix.variant }} (API server ${{ matrix.k8s }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [fix, control-default, control-guess]
+        k8s: ['1.31.0']
+        include:
+          - {variant: fix, k8s: '1.35.x'}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Control, the namespace label is ignored
+        if: matrix.variant == 'control-default'
+        run: |
+          sed -i 's/if resources.NamespaceEnforcesRestrictedPodSecurity(ns.Labels) {/if false {/' internal/controller/openclawinstance_controller.go
+          git diff --stat; test "$(git diff --numstat | cut -f1,2)" = "$(printf '1\t1')"
+      - name: Control, a failed Namespace read is ignored
+        if: matrix.variant == 'control-guess'
+        run: |
+          python3 - <<'EOF'
+          p='internal/controller/openclawinstance_controller.go'; s=open(p).read()
+          a='\t\treturn fmt.Errorf("cannot resolve the default for spec.storage.fixOwnership'
+          assert s.count(a)==1; s=s.replace(a,'\t\tif true {\n\t\t\treturn nil\n\t\t}\n'+a); open(p,'w').write(s)
+          EOF
+          git diff
+      - name: Specs
+        shell: bash
+        run: |
+          make envtest
+          export KUBEBUILDER_ASSETS="$(bin/setup-envtest use ${{ matrix.k8s }} --bin-dir "$PWD/bin" -p path)"
+          rounds=1; [ "${{ matrix.variant }}" = fix ] && rounds=3
+          for i in $(seq 1 $rounds); do
+            go test ./internal/controller/ -count=1 -v -run 'TestControllers' -ginkgo.no-color -ginkgo.v -ginkgo.focus 'init-data-owner and Pod Security' > "specs-$i.log" 2>&1 || true
+            echo "round $i"; sed -n '/Summarizing/,$p' "specs-$i.log" | grep -E '\[FAIL\]' || true; grep -E '^Ran |Passed|^ *--- (FAIL|PASS)' "specs-$i.log" || true
+          done | tee out.txt
+          grep -hE 'violates PodSecurity' specs-1.log | head -5 | cut -c1-600 || true
+          grep -E '^Ran ' out.txt >/dev/null || tail -80 specs-1.log
+          { echo '### specs ${{ matrix.variant }} ${{ matrix.k8s }}'; echo '```'; cat out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          n=$(grep -c '\[FAIL\]' out.txt || true)
+          if [ "${{ matrix.variant }}" = fix ]; then test "$(grep -c '^--- PASS: TestControllers' out.txt)" = 3; test "$n" = 0; else test "$n" -ge 1; fi
+
+  upgrade:
+    name: upgrade ${{ matrix.tree }} ${{ matrix.order }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [main, branch]
+        order: [crds-first, controller-first]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Trees
+        run: |
+          git fetch -q https://github.com/stubbi/openclaw-operator tag v0.40.0 --no-tags
+          git worktree add /tmp/base v0.40.0
+          if [ "${{ matrix.tree }}" = main ]; then git worktree add /tmp/new "$MAIN_SHA"; else git worktree add /tmp/new HEAD; fi
+          if [ "${{ matrix.tree }}" = main ]; then git worktree add /tmp/fix HEAD; fi
+          git -C /tmp/base log -1 --format='base %H'; git -C /tmp/new log -1 --format='new %H'
+      - uses: azure/setup-helm@v4
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: ev
+      - name: Build and load both operator images, pre-pull the pod images
+        run: |
+          docker build -q -t ghcr.io/evidence/openclaw-operator:base /tmp/base &
+          docker build -q -t ghcr.io/evidence/openclaw-operator:new /tmp/new & wait
+          images="ghcr.io/evidence/openclaw-operator:base ghcr.io/evidence/openclaw-operator:new"
+          if [ "${{ matrix.tree }}" = main ]; then docker build -q -t ghcr.io/evidence/openclaw-operator:fix /tmp/fix; images="$images ghcr.io/evidence/openclaw-operator:fix"; fi
+          kind load docker-image $images --name ev
+          docker pull -q --platform linux/amd64 "ghcr.io/openclaw/openclaw:$GW_TAG"
+          docker save --platform linux/amd64 "ghcr.io/openclaw/openclaw:$GW_TAG" | docker exec -i ev-control-plane ctr --namespace=k8s.io images import --digests --snapshotter=overlayfs --platform linux/amd64 - >/dev/null
+          docker image rm "ghcr.io/openclaw/openclaw:$GW_TAG" >/dev/null; df -h / | tail -1; helm version --short; kubectl version
+      - name: Upgrade
+        run: |
+          rc=0; bash .github/zz618/upgrade.sh "${{ matrix.tree }}" "${{ matrix.order }}" /tmp/base /tmp/new out /tmp/fix || rc=$?
+          { echo '### upgrade ${{ matrix.tree }} ${{ matrix.order }}'; echo '```'; cat out/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [ $rc = 0 ] || cat out/dump.txt; exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upgrade-${{ matrix.tree }}-${{ matrix.order }}
+          path: out/
+
+  rbac:
+    name: rbac ${{ matrix.mode }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [cluster, watch]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: ev
+      - name: Build and load the operator image, pre-pull the pod image
+        run: |
+          docker build -q -t ghcr.io/evidence/openclaw-operator:new .
+          kind load docker-image ghcr.io/evidence/openclaw-operator:new --name ev
+          docker pull -q --platform linux/amd64 "ghcr.io/openclaw/openclaw:$GW_TAG"
+          docker save --platform linux/amd64 "ghcr.io/openclaw/openclaw:$GW_TAG" | docker exec -i ev-control-plane ctr --namespace=k8s.io images import --digests --snapshotter=overlayfs --platform linux/amd64 - >/dev/null
+          docker image rm "ghcr.io/openclaw/openclaw:$GW_TAG" >/dev/null; helm version --short; kubectl version
+      - name: Namespace read
+        run: |
+          rc=0; bash .github/zz618/rbac.sh "${{ matrix.mode }}" . out || rc=$?
+          { echo '### rbac ${{ matrix.mode }}'; echo '```'; cat out/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [ $rc = 0 ] || cat out/dump.txt; exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rbac-${{ matrix.mode }}
+          path: out/
