@@ -1,0 +1,81 @@
+# Fork-only evidence helper. Not part of any PR.
+name: Fork evidence for the upgrade conformance case
+'on':
+  push:
+    branches: ['gen/upgrade-conformance']
+permissions:
+  contents: read
+env:
+  GO_VERSION: '1.27.4'
+  CONFORMANCE_FULL: '1'
+  BEFORE_679: 3c644a5a0f14bc13034a9f2d6a7b808104c738f4
+jobs:
+  upgrade:
+    name: ${{ matrix.case }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # branch: as in conformance.yaml. before-679: the same case against the
+        # operator from before #679. no-prior: HEAD is installed first, as the
+        # job did until now. old-case: the case as it is on main, before #679.
+        case: [branch, branch-again, before-679, no-prior, old-case-before-679]
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Release tag of the upstream repository, and the tree under test
+        run: |
+          git fetch -q https://github.com/stubbi/openclaw-operator tag v0.40.0 --no-tags
+          case "${{ matrix.case }}" in
+            before-679)
+              git worktree add /tmp/tree "$BEFORE_679"
+              cp Makefile /tmp/tree/Makefile; cp test/conformance/upgrade_test.go /tmp/tree/test/conformance/upgrade_test.go ;;
+            old-case-before-679) git worktree add /tmp/tree "$BEFORE_679" ;;
+            *) git worktree add /tmp/tree HEAD ;;
+          esac
+          git -C /tmp/tree log -1 --format='tree %H %s'; git -C /tmp/tree status --short
+      - uses: actions/setup-go@v5
+        with: { go-version: '${{ env.GO_VERSION }}' }
+      - name: Select job-owned kubeconfig
+        run: |
+          umask 077
+          config_dir=$(mktemp -d "${RUNNER_TEMP}/openclaw-conformance-${GITHUB_JOB}.XXXXXX")
+          printf 'KUBECONFIG=%s/config\n' "$config_dir" >> "$GITHUB_ENV"
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: openclaw-conformance
+          config: hack/kind-config.yaml
+          kubeconfig: ${{ env.KUBECONFIG }}
+      - uses: azure/setup-helm@v4
+      - name: Install
+        working-directory: /tmp/tree
+        run: |
+          case "${{ matrix.case }}" in
+            no-prior|old-case-before-679) make conformance-install IMG=openclaw-operator:dev CONFORMANCE_KIND_CLUSTER=openclaw-conformance ;;
+            *) make conformance-install-prior CONFORMANCE_KIND_CLUSTER=openclaw-conformance ;;
+          esac
+          helm history openclaw-operator -n openclaw-system
+          kubectl get deploy -n openclaw-system -o wide
+      - name: Run the case
+        id: case
+        working-directory: /tmp/tree
+        shell: bash
+        run: |
+          rc=0; make conformance-upgrade IMG=openclaw-operator:dev CONFORMANCE_KIND_CLUSTER=openclaw-conformance > /tmp/case.log 2>&1 || rc=$?
+          cat /tmp/case.log
+          echo "=== exit code $rc"; helm history openclaw-operator -n openclaw-system
+          sed 's/\x1b\[[0-9;]*m//g' /tmp/case.log | grep -E 'violates PodSecurity|nothing would be tested|^\S* ?\[FAIL|^Ran |Passed' | sort -u | cut -c1-500 > /tmp/short.txt || true
+          { echo "### ${{ matrix.case }} (exit $rc)"; echo '```'; cat /tmp/short.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          case "${{ matrix.case }}" in
+            branch*|old-case-before-679) test "$rc" = 0 ;;
+            before-679) test "$rc" != 0; grep -q 'violates PodSecurity' /tmp/short.txt; grep -q '1 Passed | 1 Failed' /tmp/short.txt ;;
+            no-prior) test "$rc" != 0; grep -q 'nothing would be tested' /tmp/short.txt ;;
+          esac
+      - name: Upstream's own way to find the previous release, on a release tag
+        if: matrix.case == 'branch'
+        run: |
+          echo "from this branch: $(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^)"
+          git fetch -q https://github.com/stubbi/openclaw-operator tag v0.39.0 --no-tags
+          git worktree add -q /tmp/tag v0.40.0
+          echo "from the v0.40.0 tag itself: $(git -C /tmp/tag describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^)"
