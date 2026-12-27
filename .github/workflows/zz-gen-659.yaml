@@ -1,0 +1,51 @@
+# Fork-only evidence helper. Not part of any PR.
+name: Fork evidence for the skill pack fixtures
+'on':
+  push:
+    branches: ['gen/skillpack-fixtures']
+permissions:
+  contents: read
+env:
+  MAIN: 452d88f
+jobs:
+  case:
+    name: ${{ matrix.case }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # refused: GitHub answers 403 every time. delayed: only the first four
+        # times. -main: the tests and operator of main. -volatile: this branch,
+        # but with the request ID in the error text.
+        case: [token, default-anonymous, bad-ref, refused, refused-main, refused-volatile, delayed, delayed-main]
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Tree under test
+        run: |
+          case "${{ matrix.case }}" in
+            *-main) git fetch -q https://github.com/stubbi/openclaw-operator main; git worktree add -q /tmp/tree "$MAIN" ;;
+            *) git worktree add -q --detach /tmp/tree HEAD ;;
+          esac
+          if [ "${{ matrix.case }}" = refused-volatile ]; then
+            sed -i 's/msg := fmt.Sprintf("unexpected status %d for %s", e.StatusCode, e.Resource)/msg := fmt.Sprintf("unexpected status %d for %s, request %s", e.StatusCode, e.Resource, e.Response["X-GitHub-Request-Id"])/' /tmp/tree/internal/skillpacks/resolver.go
+            git -C /tmp/tree diff --stat; test -n "$(git -C /tmp/tree diff)"
+          fi
+          git -C /tmp/tree log -1 --format='tree %H %s'
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.27.4' }
+      - uses: helm/kind-action@v1
+        with: { cluster_name: e2e-test }
+      - name: Deploy the operator
+        working-directory: /tmp/tree
+        run: |
+          docker build -q -t example.com/operator:e2e .
+          kind load docker-image example.com/operator:e2e --name e2e-test
+          make install
+          make deploy IMG=example.com/operator:e2e
+          kubectl rollout status deployment/openclaw-operator-controller-manager -n openclaw-operator-system --timeout=180s
+      - name: Run the case
+        env:
+          GITHUB_TOKEN: ${{ matrix.case == 'token' && github.token || '' }}
+        run: bash .github/zz659/run.sh "${{ matrix.case }}"
