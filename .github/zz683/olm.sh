@@ -2,6 +2,9 @@
 # Real OLM on kind: install the prepared bundle with operator-sdk, then run the same checks.
 set -euo pipefail
 REG=kind-registry:5000
+sudo sh -c '[ -s /etc/docker/daemon.json ] || echo "{}" > /etc/docker/daemon.json'
+sudo jq --arg r "$REG" '."insecure-registries" += [$r]' /etc/docker/daemon.json > /tmp/daemon.json
+sudo cp /tmp/daemon.json /etc/docker/daemon.json; sudo systemctl restart docker
 cat > /tmp/kind.yaml <<'K'
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
