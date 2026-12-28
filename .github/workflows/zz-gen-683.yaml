@@ -1,0 +1,46 @@
+name: zz bundle permissions
+on:
+  push:
+    branches: [gen/bundle-permissions]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    name: smoke test, ${{ matrix.csv }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        csv: [fixed, main, openclawselfconfigs, openclawclusterdefaults, nodes, leases]
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 .github/zz683/csv.py ${{ matrix.csv }}
+      - run: docker build -q -t operator:zz .
+      - name: The step of ci.yaml
+        env:
+          KUBECONFIG: ${{ runner.temp }}/bundle-kubeconfig
+        run: |
+          VERSION="$(jq -er '."."' .release-please-manifest.json)"
+          bash hack/prepare-release-bundle.sh "${VERSION}" "ghcr.io/paperclipinc/openclaw-operator:v${VERSION}" release-bundle
+          kind create cluster --name bundle-test
+          kind load docker-image operator:zz --name bundle-test
+          python3 hack/bundle_smoke_test.py release-bundle operator:zz
+  olm:
+    name: real OLM, ${{ matrix.csv }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        csv: [fixed, main]
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 .github/zz683/csv.py ${{ matrix.csv }}
+      - run: docker build -q -t operator:zz .
+      - run: bash .github/zz683/olm.sh
+      - name: Operator log
+        if: failure()
+        run: |
+          kubectl get pods,installplan,subscription -n operators || true
+          kubectl get csv -n operators -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{" "}{.status.message}{"\n"}{end}' || true
+          kubectl logs -n operators deployment/openclaw-operator-controller-manager --tail=30 || true
