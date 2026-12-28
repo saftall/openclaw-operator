@@ -1,0 +1,29 @@
+name: zz plugin install 637
+on:
+  push:
+    branches: [gen/plugin-637]
+permissions:
+  contents: read
+jobs:
+  plugin:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: "v0.40.0, runtime 2026.9.6", ref: v0.40.0, args: "2026.9.6 @openclaw/matrix@2026.9.6"}
+          - {name: "v0.40.0, runtime 2026.7.1", ref: v0.40.0, args: "2026.7.1 @openclaw/matrix@2026.9.6"}
+          - {name: "main, runtime 2026.9.6", ref: HEAD, args: "2026.9.6 @openclaw/matrix@2026.9.6"}
+          - {name: "main, runtime 2026.9.6, npm source", ref: HEAD, args: "2026.9.6 npm:@openclaw/matrix@2026.9.6"}
+          - {name: "main, runtime 2026.9.6, read-only installer", ref: HEAD, args: "2026.9.6 @openclaw/matrix@2026.9.6 readonly"}
+          - {name: "main, runtime latest", ref: HEAD, args: "latest @openclaw/matrix"}
+    steps:
+      - uses: actions/checkout@v4
+      - run: git fetch -q --depth 1 https://github.com/stubbi/openclaw-operator tag v0.40.0 --no-tags
+      - uses: azure/setup-helm@v4
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: zz
+      - run: python3 .github/zz637/run.py ${{ matrix.ref }} ${{ matrix.args }}
