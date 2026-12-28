@@ -1,0 +1,241 @@
+name: zz bundle scorecard
+'on':
+  push:
+    branches:
+    - gen/bundle-scorecard
+jobs:
+  submit-fixed:
+    name: submit, fixed CSV
+    runs-on: ubuntu-latest
+    steps:
+    - name: Resolve tag
+      id: version
+      run: '# workflow_dispatch passes tag as input; release event uses GITHUB_REF
+
+        TAG="v0.40.0"
+
+        VERSION="${TAG#v}"
+
+        echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+        echo "tag=$TAG" >> $GITHUB_OUTPUT
+
+        '
+    - name: Checkout
+      uses: actions/checkout@v4
+    - &id001
+      name: Stub the image lookup
+      run: 'mkdir -p "$RUNNER_TEMP/stub"
+
+        cat > "$RUNNER_TEMP/stub/docker" <<''SH''
+
+        #!/bin/sh
+
+        case "$*" in "buildx imagetools inspect "*) echo ''{"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'' ;; *) exit 9 ;; esac
+
+        SH
+
+        chmod +x "$RUNNER_TEMP/stub/docker"
+
+        '
+    - name: Prepare bundle
+      run: "export PATH=\"$RUNNER_TEMP/stub:$PATH\"\nVERSION=\"${{ steps.version.outputs.version }}\"\nTAG=\"${{ steps.version.outputs.tag }}\"\nBUNDLE_DIR=\"submission/operators/openclaw-operator/${VERSION}\"\n\n# Pin the bundle to the published image. Failed lookups or malformed\n# metadata must stop before creating a submission directory.\nIMG=\"ghcr.io/paperclipinc/openclaw-operator\"\nif ! MANIFEST_JSON=\"$(docker buildx imagetools inspect \"${IMG}:${TAG}\" --format '{{json .Manifest}}')\"; then\n  echo \"::error::Could not inspect ${IMG}:${TAG}\" >&2\n  exit 1\nfi\nif ! DIGEST=\"$(printf '%s' \"${MANIFEST_JSON}\" | jq -er '.digest')\"; then\n  echo \"::error::Could not read the published image digest\" >&2\n  exit 1\nfi\nif ! [[ \"${DIGEST}\" =~ ^sha256:[a-f0-9]{64}$ ]]; then\n  echo \"::error::Published image digest must be a sha256 digest\" >&2\n  exit 1\nfi\nIMG_REF=\"${IMG}@${DIGEST}\"\necho \"Pinning image to: ${IMG_REF}\"\n\nbash hack/prepare-release-bundle.sh \"${VERSION}\"\
+        \ \"${IMG_REF}\" \"${BUNDLE_DIR}\"\n"
+    - name: Create kind cluster
+      uses: helm/kind-action@v1
+      with:
+        cluster_name: scorecard
+    - name: Run scorecard tests
+      run: 'VERSION="${{ steps.version.outputs.version }}"
+
+        make scorecard BUNDLE_DIR="submission/operators/openclaw-operator/${VERSION}"
+
+        '
+    - name: Fork and submit to community-operators
+      run: echo THE BUNDLE WOULD BE SUBMITTED NOW
+  submit-redhat-fixed:
+    name: submit-redhat, fixed CSV
+    runs-on: ubuntu-latest
+    steps:
+    - name: Resolve tag
+      id: version
+      run: '# workflow_dispatch passes tag as input; release event uses GITHUB_REF
+
+        TAG="v0.40.0"
+
+        VERSION="${TAG#v}"
+
+        echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+        echo "tag=$TAG" >> $GITHUB_OUTPUT
+
+        '
+    - name: Checkout
+      uses: actions/checkout@v4
+    - *id001
+    - name: Prepare bundle
+      run: "export PATH=\"$RUNNER_TEMP/stub:$PATH\"\nVERSION=\"${{ steps.version.outputs.version }}\"\nTAG=\"${{ steps.version.outputs.tag }}\"\nBUNDLE_DIR=\"submission/operators/openclaw-operator/${VERSION}\"\n\n# Pin the bundle to the published image. Failed lookups or malformed\n# metadata must stop before creating a submission directory.\nIMG=\"ghcr.io/paperclipinc/openclaw-operator\"\nif ! MANIFEST_JSON=\"$(docker buildx imagetools inspect \"${IMG}:${TAG}\" --format '{{json .Manifest}}')\"; then\n  echo \"::error::Could not inspect ${IMG}:${TAG}\" >&2\n  exit 1\nfi\nif ! DIGEST=\"$(printf '%s' \"${MANIFEST_JSON}\" | jq -er '.digest')\"; then\n  echo \"::error::Could not read the published image digest\" >&2\n  exit 1\nfi\nif ! [[ \"${DIGEST}\" =~ ^sha256:[a-f0-9]{64}$ ]]; then\n  echo \"::error::Published image digest must be a sha256 digest\" >&2\n  exit 1\nfi\nIMG_REF=\"${IMG}@${DIGEST}\"\necho \"Pinning image to: ${IMG_REF}\"\n\nbash hack/prepare-release-bundle.sh \"${VERSION}\"\
+        \ \"${IMG_REF}\" \"${BUNDLE_DIR}\"\n"
+    - name: Create kind cluster
+      uses: helm/kind-action@v1
+      with:
+        cluster_name: scorecard
+    - name: Run scorecard tests
+      run: 'VERSION="${{ steps.version.outputs.version }}"
+
+        make scorecard BUNDLE_DIR="submission/operators/openclaw-operator/${VERSION}"
+
+        '
+    - name: Fork and submit to community-operators-prod
+      run: echo THE BUNDLE WOULD BE SUBMITTED NOW
+  submit-old:
+    name: submit, CSV of main
+    runs-on: ubuntu-latest
+    steps:
+    - name: Resolve tag
+      id: version
+      run: '# workflow_dispatch passes tag as input; release event uses GITHUB_REF
+
+        TAG="v0.40.0"
+
+        VERSION="${TAG#v}"
+
+        echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+        echo "tag=$TAG" >> $GITHUB_OUTPUT
+
+        '
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Use the CSV of main
+      run: git fetch -q --depth 1 origin 452d88f91ee7b1fc481e0178337d5abb6680826c && git show 452d88f91ee7b1fc481e0178337d5abb6680826c:bundle/manifests/openclaw-operator.v0.9.0.clusterserviceversion.yaml > bundle/manifests/openclaw-operator.v0.9.0.clusterserviceversion.yaml && git diff --stat
+    - *id001
+    - name: Prepare bundle
+      run: "export PATH=\"$RUNNER_TEMP/stub:$PATH\"\nVERSION=\"${{ steps.version.outputs.version }}\"\nTAG=\"${{ steps.version.outputs.tag }}\"\nBUNDLE_DIR=\"submission/operators/openclaw-operator/${VERSION}\"\n\n# Pin the bundle to the published image. Failed lookups or malformed\n# metadata must stop before creating a submission directory.\nIMG=\"ghcr.io/paperclipinc/openclaw-operator\"\nif ! MANIFEST_JSON=\"$(docker buildx imagetools inspect \"${IMG}:${TAG}\" --format '{{json .Manifest}}')\"; then\n  echo \"::error::Could not inspect ${IMG}:${TAG}\" >&2\n  exit 1\nfi\nif ! DIGEST=\"$(printf '%s' \"${MANIFEST_JSON}\" | jq -er '.digest')\"; then\n  echo \"::error::Could not read the published image digest\" >&2\n  exit 1\nfi\nif ! [[ \"${DIGEST}\" =~ ^sha256:[a-f0-9]{64}$ ]]; then\n  echo \"::error::Published image digest must be a sha256 digest\" >&2\n  exit 1\nfi\nIMG_REF=\"${IMG}@${DIGEST}\"\necho \"Pinning image to: ${IMG_REF}\"\n\nbash hack/prepare-release-bundle.sh \"${VERSION}\"\
+        \ \"${IMG_REF}\" \"${BUNDLE_DIR}\"\n"
+    - name: Create kind cluster
+      uses: helm/kind-action@v1
+      with:
+        cluster_name: scorecard
+    - name: Run scorecard tests
+      run: 'VERSION="${{ steps.version.outputs.version }}"
+
+        make scorecard BUNDLE_DIR="submission/operators/openclaw-operator/${VERSION}"
+
+        '
+    - name: Fork and submit to community-operators
+      run: echo THE BUNDLE WOULD BE SUBMITTED NOW
+  submit-redhat-old:
+    name: submit-redhat, CSV of main
+    runs-on: ubuntu-latest
+    steps:
+    - name: Resolve tag
+      id: version
+      run: '# workflow_dispatch passes tag as input; release event uses GITHUB_REF
+
+        TAG="v0.40.0"
+
+        VERSION="${TAG#v}"
+
+        echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+        echo "tag=$TAG" >> $GITHUB_OUTPUT
+
+        '
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Use the CSV of main
+      run: git fetch -q --depth 1 origin 452d88f91ee7b1fc481e0178337d5abb6680826c && git show 452d88f91ee7b1fc481e0178337d5abb6680826c:bundle/manifests/openclaw-operator.v0.9.0.clusterserviceversion.yaml > bundle/manifests/openclaw-operator.v0.9.0.clusterserviceversion.yaml && git diff --stat
+    - *id001
+    - name: Prepare bundle
+      run: "export PATH=\"$RUNNER_TEMP/stub:$PATH\"\nVERSION=\"${{ steps.version.outputs.version }}\"\nTAG=\"${{ steps.version.outputs.tag }}\"\nBUNDLE_DIR=\"submission/operators/openclaw-operator/${VERSION}\"\n\n# Pin the bundle to the published image. Failed lookups or malformed\n# metadata must stop before creating a submission directory.\nIMG=\"ghcr.io/paperclipinc/openclaw-operator\"\nif ! MANIFEST_JSON=\"$(docker buildx imagetools inspect \"${IMG}:${TAG}\" --format '{{json .Manifest}}')\"; then\n  echo \"::error::Could not inspect ${IMG}:${TAG}\" >&2\n  exit 1\nfi\nif ! DIGEST=\"$(printf '%s' \"${MANIFEST_JSON}\" | jq -er '.digest')\"; then\n  echo \"::error::Could not read the published image digest\" >&2\n  exit 1\nfi\nif ! [[ \"${DIGEST}\" =~ ^sha256:[a-f0-9]{64}$ ]]; then\n  echo \"::error::Published image digest must be a sha256 digest\" >&2\n  exit 1\nfi\nIMG_REF=\"${IMG}@${DIGEST}\"\necho \"Pinning image to: ${IMG_REF}\"\n\nbash hack/prepare-release-bundle.sh \"${VERSION}\"\
+        \ \"${IMG_REF}\" \"${BUNDLE_DIR}\"\n"
+    - name: Create kind cluster
+      uses: helm/kind-action@v1
+      with:
+        cluster_name: scorecard
+    - name: Run scorecard tests
+      run: 'VERSION="${{ steps.version.outputs.version }}"
+
+        make scorecard BUNDLE_DIR="submission/operators/openclaw-operator/${VERSION}"
+
+        '
+    - name: Fork and submit to community-operators-prod
+      run: echo THE BUNDLE WOULD BE SUBMITTED NOW
+  ci-fixed:
+    name: CI steps, fixed CSV
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Create kind cluster
+      uses: helm/kind-action@v1
+      with:
+        cluster_name: e2e-test
+    - name: Prepare release bundle
+      run: "VERSION=\"$(jq -er '.\".\"' .release-please-manifest.json)\"\nbash hack/prepare-release-bundle.sh \"${VERSION}\" \\\n  \"ghcr.io/paperclipinc/openclaw-operator:v${VERSION}\" release-bundle\n"
+    - name: Run scorecard tests
+      run: make scorecard BUNDLE_DIR=release-bundle
+  ci-old:
+    name: CI steps, CSV of main
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Use the CSV of main
+      run: git fetch -q --depth 1 origin 452d88f91ee7b1fc481e0178337d5abb6680826c && git show 452d88f91ee7b1fc481e0178337d5abb6680826c:bundle/manifests/openclaw-operator.v0.9.0.clusterserviceversion.yaml > bundle/manifests/openclaw-operator.v0.9.0.clusterserviceversion.yaml && git diff --stat
+    - name: Create kind cluster
+      uses: helm/kind-action@v1
+      with:
+        cluster_name: e2e-test
+    - name: Prepare release bundle
+      run: "VERSION=\"$(jq -er '.\".\"' .release-please-manifest.json)\"\nbash hack/prepare-release-bundle.sh \"${VERSION}\" \\\n  \"ghcr.io/paperclipinc/openclaw-operator:v${VERSION}\" release-bundle\n"
+    - name: Run scorecard tests
+      run: make scorecard BUNDLE_DIR=release-bundle
+  ci-main:
+    name: CI steps of main, CSV of main
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Use the CSV of main
+      run: git fetch -q --depth 1 origin 452d88f91ee7b1fc481e0178337d5abb6680826c && git show 452d88f91ee7b1fc481e0178337d5abb6680826c:bundle/manifests/openclaw-operator.v0.9.0.clusterserviceversion.yaml > bundle/manifests/openclaw-operator.v0.9.0.clusterserviceversion.yaml && git diff --stat
+    - name: Create kind cluster
+      uses: helm/kind-action@v1
+      with:
+        cluster_name: e2e-test
+    - name: Install operator-sdk
+      run: 'export ARCH=$(case $(uname -m) in x86_64) echo -n amd64 ;; aarch64) echo -n arm64 ;; *) echo -n $(uname -m) ;; esac)
+
+        export OS=$(uname | awk ''{print tolower($0)}'')
+
+        curl -sSLo /usr/local/bin/operator-sdk "https://github.com/operator-framework/operator-sdk/releases/download/v1.38.0/operator-sdk_${OS}_${ARCH}"
+
+        chmod +x /usr/local/bin/operator-sdk
+
+        operator-sdk version
+
+        '
+    - name: Run scorecard tests
+      run: operator-sdk scorecard bundle --wait-time 120s || true
+  rbac-csv:
+    name: operator with the csv permissions
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: helm/kind-action@v1
+      with:
+        cluster_name: rbac
+    - name: Build
+      run: docker build -q -t operator:zz . && kind load docker-image operator:zz --name rbac
+    - name: Run
+      run: python3 .github/zz652/rbac_run.py csv
+  rbac-source:
+    name: operator with the source permissions
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: helm/kind-action@v1
+      with:
+        cluster_name: rbac
+    - name: Build
+      run: docker build -q -t operator:zz . && kind load docker-image operator:zz --name rbac
+    - name: Run
+      run: python3 .github/zz652/rbac_run.py source
