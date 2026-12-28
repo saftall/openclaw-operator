@@ -1,10 +1,4 @@
-# Usage: tidy.sh base|656|657|both
+# Usage: tidy.sh base|fixed. "base" only makes the test's modules direct ones.
 set -euo pipefail
-O=go.opentelemetry.io/otel; V=v1.47.0
-case "$1" in
-  base) exit 0;;
-  656) go get $O/sdk@$V;;
-  657) go get $O/trace@$V;;
-  both) go get $O@$V $O/sdk@$V $O/sdk/metric@$V $O/metric@$V $O/trace@$V $O/exporters/otlp/otlptrace@$V $O/exporters/otlp/otlptrace/otlptracegrpc@$V;;
-esac
+if [ "$1" = fixed ]; then go get go.opentelemetry.io/otel/sdk@v1.47.0; fi
 go mod tidy

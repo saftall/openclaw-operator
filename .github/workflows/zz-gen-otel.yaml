@@ -5,35 +5,48 @@ on:
 jobs:
   tidy:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27.5'}
+      - run: bash .github/zzotel/tidy.sh fixed; git diff --stat; mkdir out; git diff go.mod go.sum > out/mod.patch; cat out/mod.patch
+      - uses: actions/upload-artifact@v4
+        with: {name: mod-patch, path: out}
+  test:
+    name: "delivery test, ${{ matrix.case }}"
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      matrix: {set: ['656', '657', both]}
+      matrix: {case: [base, fixed, "fixed, bridge removed"]}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with: {go-version: '1.27.5'}
       - run: |
-          bash .github/zzotel/tidy.sh ${{ matrix.set }}
-          git diff go.mod
-          echo PATCH-START; git diff go.mod go.sum | gzip -9 | base64 -w 200; echo PATCH-END
-  vuln:
-    name: "govulncheck, ${{ matrix.set }}, Go ${{ matrix.go }}"
+          c="${{ matrix.case }}"; bash .github/zzotel/tidy.sh ${c%%,*}
+          case "$c" in *removed*) sed -i '/otelmetric.WithProducer(bridge)/d; s/bridge := otelprom/_ = otelprom/' cmd/main.go; git diff cmd/main.go;; esac
+          go list -m go.opentelemetry.io/otel/sdk go.opentelemetry.io/otel/sdk/metric go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc go.opentelemetry.io/contrib/bridges/prometheus
+          go test ./cmd -race -count=5 -run OTLP -v
+  kind:
+    name: "operator on kind, ${{ matrix.set }}"
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      matrix:
-        set: [base, '656', '657', both]
-        go: ['1.26.12', '1.27.5']
+      matrix: {set: [base, fixed]}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with: {go-version: '1.27.5', cache: false}
-      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+        with: {go-version: '1.27.5'}
       - run: bash .github/zzotel/tidy.sh ${{ matrix.set }}
-      - uses: actions/setup-go@v5
-        with: {go-version: '${{ matrix.go }}', cache: false}
-      - run: |
-          export GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64
-          go version; grep -n "opentelemetry" go.mod
-          ~/go/bin/govulncheck -format json ./cmd > /tmp/v.json || echo "exit $?"
-          python3 .github/zzotel/vuln.py < /tmp/v.json
+      - uses: helm/kind-action@v1
+        with: {cluster_name: otel}
+      - run: bash .github/zzotel/kind.sh ${{ matrix.set }}
+      - uses: actions/upload-artifact@v4
+        with: {name: "metrics-${{ matrix.set }}", path: out}
+  compare:
+    needs: kind
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {pattern: metrics-*, merge-multiple: true}
+      - run: wc -l metrics-*.txt; diff metrics-base.txt metrics-fixed.txt && echo SAME; cat metrics-fixed.txt

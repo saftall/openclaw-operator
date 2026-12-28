@@ -11,11 +11,21 @@ You may obtain a copy of the License at
 package main
 
 import (
+	"context"
+	"net"
 	"reflect"
+	"slices"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	collectorpb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
+	"google.golang.org/grpc"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
 func TestParseWatchNamespaces(t *testing.T) {
@@ -110,5 +120,101 @@ func TestResolveNativeSidecars_ExplicitModes(t *testing.T) {
 	}
 	if _, err := resolveNativeSidecars("yes", nil, nil); err == nil {
 		t.Error("expected an error for an invalid mode")
+	}
+}
+
+// otlpCollector is an OTLP gRPC receiver that keeps what it gets.
+type otlpCollector struct {
+	collectorpb.UnimplementedMetricsServiceServer
+
+	mu       sync.Mutex
+	received []*metricspb.ResourceMetrics
+}
+
+func (c *otlpCollector) Export(_ context.Context, req *collectorpb.ExportMetricsServiceRequest) (*collectorpb.ExportMetricsServiceResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.received = append(c.received, req.GetResourceMetrics()...)
+	return &collectorpb.ExportMetricsServiceResponse{}, nil
+}
+
+// The exporter, the Prometheus bridge and the SDK are separate modules that are
+// updated separately. This checks that together they still deliver the metrics
+// of the controller-runtime registry to a collector.
+func TestSetupOTLPMetrics_DeliversRegistryToCollector(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	collector := &otlpCollector{}
+	server := grpc.NewServer()
+	collectorpb.RegisterMetricsServiceServer(server, collector)
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+
+	counter := prometheus.NewCounter(prometheus.CounterOpts{Name: "otlp_delivery_test_total", Help: "Test counter."})
+	histogram := prometheus.NewHistogram(prometheus.HistogramOpts{Name: "otlp_delivery_test_seconds", Help: "Test histogram.", Buckets: []float64{1, 5}})
+	metrics.Registry.MustRegister(counter, histogram)
+	t.Cleanup(func() {
+		metrics.Registry.Unregister(counter)
+		metrics.Registry.Unregister(histogram)
+	})
+	counter.Add(3)
+	for _, v := range []float64{0.5, 2, 10} {
+		histogram.Observe(v)
+	}
+
+	shutdown, err := setupOTLPMetrics(listener.Addr().String(), true)
+	if err != nil {
+		t.Fatalf("setupOTLPMetrics: %v", err)
+	}
+	// Shutdown exports once more, so the test does not wait for the interval.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := shutdown(ctx); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
+	if len(collector.received) == 0 {
+		t.Fatal("the collector received nothing")
+	}
+	resource := map[string]string{}
+	received := map[string]*metricspb.Metric{}
+	for _, rm := range collector.received {
+		for _, attr := range rm.GetResource().GetAttributes() {
+			resource[attr.GetKey()] = attr.GetValue().GetStringValue()
+		}
+		for _, sm := range rm.GetScopeMetrics() {
+			for _, m := range sm.GetMetrics() {
+				received[m.GetName()] = m
+			}
+		}
+	}
+
+	if got := resource["service.name"]; got != "openclaw-operator" {
+		t.Errorf("service.name = %q, want openclaw-operator", got)
+	}
+	if got := resource["service.version"]; got != version {
+		t.Errorf("service.version = %q, want %q", got, version)
+	}
+
+	sum := received["otlp_delivery_test_total"].GetSum()
+	if len(sum.GetDataPoints()) != 1 {
+		t.Fatalf("counter data points = %d, want 1", len(sum.GetDataPoints()))
+	}
+	if got := sum.GetDataPoints()[0].GetAsDouble(); got != 3 || !sum.GetIsMonotonic() {
+		t.Errorf("counter = %v (monotonic %v), want 3 (monotonic true)", got, sum.GetIsMonotonic())
+	}
+
+	points := received["otlp_delivery_test_seconds"].GetHistogram().GetDataPoints()
+	if len(points) != 1 {
+		t.Fatalf("histogram data points = %d, want 1", len(points))
+	}
+	if p := points[0]; p.GetCount() != 3 || p.GetSum() != 12.5 ||
+		!slices.Equal(p.GetExplicitBounds(), []float64{1, 5}) || !slices.Equal(p.GetBucketCounts(), []uint64{1, 1, 1}) {
+		t.Errorf("histogram = count %d, sum %v, bounds %v, buckets %v; want 3, 12.5, [1 5], [1 1 1]",
+			p.GetCount(), p.GetSum(), p.GetExplicitBounds(), p.GetBucketCounts())
 	}
 }
