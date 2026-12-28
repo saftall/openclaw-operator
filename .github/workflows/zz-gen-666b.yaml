@@ -1,0 +1,15 @@
+name: zz gen 666b
+on:
+  push:
+    branches: [gen/optional-uv-pip]
+jobs:
+  measure:
+    name: start time with and without the bootstraps
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - uses: helm/kind-action@v1
+        with: {cluster_name: zz}
+      - run: python3 .github/zz666/measure.py
