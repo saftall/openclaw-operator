@@ -2,6 +2,7 @@
 # Real OLM on kind: install the prepared bundle with operator-sdk, then run the same checks.
 set -euo pipefail
 REG=kind-registry:5000
+echo "127.0.0.1 kind-registry" | sudo tee -a /etc/hosts >/dev/null
 sudo sh -c '[ -s /etc/docker/daemon.json ] || echo "{}" > /etc/docker/daemon.json'
 sudo jq --arg r "$REG" '."insecure-registries" += [$r]' /etc/docker/daemon.json > /tmp/daemon.json
 sudo cp /tmp/daemon.json /etc/docker/daemon.json; sudo systemctl restart docker
@@ -15,7 +16,6 @@ containerdConfigPatches:
 K
 kind create cluster --name olm --config /tmp/kind.yaml
 docker run -d -p 5000:5000 --network kind --name kind-registry registry:2 >/dev/null
-echo "127.0.0.1 kind-registry" | sudo tee -a /etc/hosts >/dev/null
 docker exec olm-control-plane sh -c "mkdir -p /etc/containerd/certs.d/$REG && echo '[host.\"http://$REG\"]' > /etc/containerd/certs.d/$REG/hosts.toml"
 docker tag operator:zz $REG/openclaw-operator:zz; docker push -q $REG/openclaw-operator:zz
 VERSION="$(jq -er '."."' .release-please-manifest.json)"
