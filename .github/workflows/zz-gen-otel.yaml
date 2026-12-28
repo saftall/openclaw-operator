@@ -1,0 +1,39 @@
+name: zz gen otel
+on:
+  push:
+    branches: [gen/otel-1.47]
+jobs:
+  tidy:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: {set: ['656', '657', both]}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27.5'}
+      - run: |
+          bash .github/zzotel/tidy.sh ${{ matrix.set }}
+          git diff go.mod
+          echo PATCH-START; git diff go.mod go.sum | gzip -9 | base64 -w 200; echo PATCH-END
+  vuln:
+    name: "govulncheck, ${{ matrix.set }}, Go ${{ matrix.go }}"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        set: [base, '656', '657', both]
+        go: ['1.26.12', '1.27.5']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27.5', cache: false}
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - run: bash .github/zzotel/tidy.sh ${{ matrix.set }}
+      - uses: actions/setup-go@v5
+        with: {go-version: '${{ matrix.go }}', cache: false}
+      - run: |
+          export GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64
+          go version; grep -n "opentelemetry" go.mod
+          ~/go/bin/govulncheck -format json ./cmd > /tmp/v.json || echo "exit $?"
+          python3 .github/zzotel/vuln.py < /tmp/v.json
