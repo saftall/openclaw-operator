@@ -29,9 +29,9 @@ create("on", {}); create("off", {"uv": False, "pip": False})
 uid = {}
 for n in ("on", "off"):
     uid[n], init, each = ready(n); print("first start", n, init, each, flush=True)
-print("uv pulls:", sh("kubectl get events -o json | jq -r '.items[]|select(.message|test(\"pulled image.*uv\"))|.involvedObject.name+\": \"+.message'"), flush=True)
+print("uv pulls:", sh("kubectl get events -o json | jq -r '.items[]|select((.message//\"\")|test(\"pulled image.*uv\"))|.involvedObject.name+\": \"+.message'"), flush=True)
 res = {"on": [], "off": []}
-for i in range(8):
+for i in range(12):
     for n in ("on", "off"):
         sh(f"kubectl delete pod {n}-0"); uid[n], init, each = ready(n, uid[n]); res[n].append(init); print("restart", i + 1, n, init, each, flush=True)
 for n, v in res.items(): print(f"{n}: median {statistics.median(v)} s, mean {statistics.mean(v):.1f} s, min {min(v)}, max {max(v)}, n={len(v)}")
