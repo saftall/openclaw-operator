@@ -1,0 +1,66 @@
+name: zz gen 651
+on:
+  push:
+    branches: [gen/go-1.26]
+jobs:
+  tidy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27.5'}
+      - run: |
+          bash .github/zz651/tidy.sh
+          git diff --stat; git diff go.mod
+          echo PATCH-START; git diff go.mod go.sum | gzip -9 | base64 -w 200; echo PATCH-END
+  vuln:
+    name: "govulncheck, ${{ matrix.tree }}, Go ${{ matrix.go }}"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {tree: main, go: '1.25.14'}
+          - {tree: main, go: '1.27.4'}
+          - {tree: main, go: '1.27.5'}
+          - {tree: fixed, go: '1.26.12'}
+          - {tree: fixed, go: '1.27.5'}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27.5', cache: false}
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - run: |
+          git fetch -q --depth 1 https://github.com/stubbi/openclaw-operator main
+          mkdir /tmp/t && git archive ${{ matrix.tree == 'main' && 'bbe9dd2' || 'HEAD' }} | tar -x -C /tmp/t
+          if [ ${{ matrix.tree }} = fixed ]; then cd /tmp/t && bash .github/zz651/tidy.sh; fi
+      - uses: actions/setup-go@v5
+        with: {go-version: '${{ matrix.go }}', cache: false}
+      - run: |
+          cd /tmp/t; export GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64
+          go version; grep -n "x/net " go.mod
+          ~/go/bin/govulncheck -format json ./cmd > /tmp/v.json || echo "exit $?"
+          python3 $GITHUB_WORKSPACE/.github/zz651/vuln.py < /tmp/v.json
+  trivy:
+    name: "scan policy, ${{ matrix.case }}"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [main, fixed, main with an exception, main with an expired exception]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27.5', cache: false}
+      - run: |
+          case "${{ matrix.case }}" in fixed) bash .github/zz651/tidy.sh;; esac
+          until=; case "${{ matrix.case }}" in *expired*) until=2026-12-01;; *exception*) until=2027-12-01;; esac
+          if [ -n "$until" ]; then
+            { echo "vulnerabilities:"; for id in CVE-2026-78661 CVE-2026-78669 CVE-2026-97044; do printf '  - id: %s\n    statement: test\n    expired_at: %s\n' $id $until; done; } > .trivyignore.yaml
+          fi
+          cat .trivyignore.yaml
+      - uses: aquasecurity/trivy-action@master
+        with: {scan-type: fs, scan-ref: ., trivy-config: trivy.yaml}
+      - if: always()
+        run: bash hack/test-security-scan.sh
