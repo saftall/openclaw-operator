@@ -52,6 +52,23 @@ jobs:
         run: |
           cd /tmp/drv
           xvfb-run -a --server-args="-screen 0 1280x800x24" dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & xclock >/dev/null 2>&1 & sleep 2; timeout 900 node --expose-gc handles.mjs'
+  node-host:
+    name: "openclaw 2026.12.23 node host, cua-driver ${{ matrix.v }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: { v: ["0.37.0", "0.39.0", "0.84.1"] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "24" }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xauth dbus-x11 openbox at-spi2-core x11-apps >/dev/null
+      - run: mkdir -p /tmp/oc && cd /tmp/oc && echo '{"private":true,"overrides":{"@trycua/cua-driver":"${{ matrix.v }}"}}' > package.json && npm i --no-audit --no-fund --loglevel=error openclaw@2026.12.23
+      - name: Count
+        env: { OC_ENTRY: /tmp/oc/node_modules/openclaw/openclaw.mjs }
+        run: |
+          xvfb-run -a --server-args="-screen 0 1280x800x24" dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & xclock >/dev/null 2>&1 & sleep 2; timeout 1100 node proof/node-host.mjs'
   adapter:
     name: "openclaw main, cua-driver ${{ matrix.v }} ${{ matrix.digests }}"
     runs-on: ubuntu-24.04

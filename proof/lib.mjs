@@ -11,10 +11,10 @@ export function gateway(name, port, extra = {}, env = {}) {
   const cfg = `${root}/state/openclaw.json`;
   if (!existsSync(cfg)) writeFileSync(cfg, JSON.stringify({ gateway: { mode: "local", port, auth: { mode: "token", token: TOKEN } }, ...extra }), { mode: 0o600 });
   const e = { ...process.env, HOME: `${root}/home`, OPENCLAW_STATE_DIR: `${root}/state`, OPENCLAW_CONFIG_PATH: cfg, OPENCLAW_DISABLE_BONJOUR: "1", OPENCLAW_NO_AUTO_UPDATE: "1", DO_NOT_TRACK: "1", ...env };
-  const log = `${root}/gw.log`; const out = createWriteStream(log);
+  const log = `${root}/gw.log`; const out = createWriteStream(log, { flags: "a" });
   const p = spawn("node", [OC, "gateway", "--allow-unconfigured", "--bind", "loopback", "--port", String(port)], { env: e });
   p.stdout.pipe(out, { end: false }); p.stderr.pipe(out, { end: false });
-  const text = () => readFileSync(log, "utf8").replace(/\x1b\[[0-9;]*m/g, "");
+  writeFileSync(log, ""); const text = () => readFileSync(log, "utf8").replace(/\x1b\[[0-9;]*m/g, "");
   const ready = () => (text().match(/\[gateway\] ready/g) ?? []).length;
   return { name, port, root, env: e, p, text, ready,
     async waitReady(n = 1, ms = 240000) { const t = Date.now(); while (ready() < n) { if (Date.now() - t > ms) { console.log(text().slice(-3000)); throw new Error("gateway not ready"); } await sleep(250); } },

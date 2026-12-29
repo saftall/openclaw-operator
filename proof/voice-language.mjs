@@ -37,3 +37,7 @@ txSent.forEach(([p, b], i) => console.log(`Telnyx ${i < 2 ? "(manager fields)" :
 // by these static helpers when Plivo fetches the next leg. Manager fields leave both undefined.
 console.log("Plivo GetInput (language undefined):     ", langs(PlivoProvider.xmlGetInputSpeech({ text: undefined, language: undefined, actionUrl: wh })));
 console.log("Plivo GetInput (language de-DE, control): ", langs(PlivoProvider.xmlGetInputSpeech({ text: undefined, language: "de-DE", actionUrl: wh })));
+const voice = (i) => String(twSent[i]?.Twiml).match(/<Say[^>]*voice="([^"]*)"/)?.[1] ?? "(none)";
+console.log("Twilio <Say> voice, manager fields / locale de-DE / message and hang up:", voice(0), "/", voice(3), "/", voice(2));
+console.log("Telnyx transcription_start body fields:", Object.keys(txSent[1][1]).join(", "));
+console.log("Telnyx speak body fields:", Object.keys(txSent[0][1]).join(", "), `(voice=${txSent[0][1].voice})`);

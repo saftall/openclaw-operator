@@ -1,10 +1,10 @@
 // openclaw#223804: libuv async handles in the Node process that hosts @trycua/cua-driver, counted with Node's own diagnostic report.
 // The session is opened the way extensions/cua-computer/src/driver-client.ts opens it.
-import { createRequire } from "node:module"; import { randomUUID } from "node:crypto"; import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto"; import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 process.report.excludeNetwork = true;
 const sdk = await import("@trycua/cua-driver");
-const version = JSON.parse(readFileSync(createRequire(import.meta.url).resolve("@trycua/cua-driver").replace(/\/@trycua\/cua-driver\/.*/, "/@trycua/cua-driver/package.json"))).version;
+const version = JSON.parse(readFileSync(new URL("./node_modules/@trycua/cua-driver/package.json", import.meta.url))).version;
 const handles = () => { const l = process.report.getReport().libuv.filter((h) => h.type === "async"); return l.length; };
 const rss = () => Math.round(process.memoryUsage().rss / 1024 / 1024);
 const mode = sdk.SessionPermissionMode.Unrestricted; const publicSession = `proof-${randomUUID()}`;
