@@ -3,7 +3,7 @@ on:
   push:
     branches: ["evidence/openclaw-210145"]
 permissions: { contents: read }
-env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1", FIX: "ae5304ee524af5ba0ee1f0d8977696e66576050b", OLD: "1ae8cd4bc22e28ea1483357522714b8b9fe4db10", MAIN: "a94c6e70b55d3c40b3eeb3ec54f9a9c86915e717" }
+env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1", FIX: "fb04a0e08e76edc5b90af74d440028b5cbc2283e", OLD: "1ae8cd4bc22e28ea1483357522714b8b9fe4db10", MAIN: "a94c6e70b55d3c40b3eeb3ec54f9a9c86915e717" }
 jobs:
   checks:
     name: "checks, ${{ matrix.on }}"
@@ -14,7 +14,7 @@ jobs:
       matrix: { on: ["PR branch", "merged into main"] }
     steps:
       - uses: actions/checkout@v4
-        with: { repository: saftall/openclaw, ref: "ae5304ee524af5ba0ee1f0d8977696e66576050b", path: src, fetch-depth: 0, filter: "blob:none", persist-credentials: false }
+        with: { repository: saftall/openclaw, ref: "fb04a0e08e76edc5b90af74d440028b5cbc2283e", path: src, fetch-depth: 0, filter: "blob:none", persist-credentials: false }
       - name: Merge
         if: matrix.on == 'merged into main'
         working-directory: src
@@ -44,6 +44,14 @@ jobs:
         if: always()
         working-directory: src
         run: pnpm test $(ls extensions/openai/realtime-*.test.ts | grep -v live.test) 2>&1 | tail -60; exit ${PIPESTATUS[0]}
+      - name: The new tests on the old source (must fail)
+        if: always() && matrix.on == 'PR branch'
+        working-directory: src
+        run: |
+          git checkout -q $OLD -- extensions/openai/realtime-provider-shared.ts
+          pnpm test extensions/openai/realtime-quicksilver-gateway-errors.test.ts extensions/openai/realtime-voice-bridge-events.test.ts 2>&1 | tail -70; r=${PIPESTATUS[0]}
+          git checkout -q $FIX -- extensions/openai/realtime-provider-shared.ts; git status --short; echo "exit code on the old source: $r"; test $r -ne 0
+        shell: bash {0}
       - name: Tests of the Talk relay
         if: always()
         working-directory: src
@@ -65,7 +73,7 @@ jobs:
       - uses: actions/checkout@v4
         with: { path: ev }
       - uses: actions/checkout@v4
-        with: { repository: saftall/openclaw, ref: "${{ matrix.which == 'after' && 'ae5304ee524af5ba0ee1f0d8977696e66576050b' || '1ae8cd4bc22e28ea1483357522714b8b9fe4db10' }}", path: src, persist-credentials: false }
+        with: { repository: saftall/openclaw, ref: "${{ matrix.which == 'after' && 'fb04a0e08e76edc5b90af74d440028b5cbc2283e' || '1ae8cd4bc22e28ea1483357522714b8b9fe4db10' }}", path: src, persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
       - name: Build
