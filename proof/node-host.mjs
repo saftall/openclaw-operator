@@ -9,11 +9,13 @@ const manifest = join(pkgRoot, "dist/extensions/cua-computer/package.json"); con
 console.log(`openclaw ${JSON.parse(readFileSync(join(pkgRoot, "package.json"))).version}, @trycua/cua-driver ${version} (plugin pins ${j.dependencies["@trycua/cua-driver"]}), Node ${process.version}`);
 if (j.dependencies["@trycua/cua-driver"] !== version) { // same edit a version bump makes in the repository
   j.dependencies["@trycua/cua-driver"] = version; const plat = "linux-x64-gnu"; const rec = j.cuaDriverArtifacts[plat].files;
-  for (const n of Object.keys(rec)) rec[n] = createHash("sha256").update(readFileSync(join(drv(`cua-driver-${plat}`), n))).digest("hex");
-  writeFileSync(manifest, JSON.stringify(j, null, 2)); console.log("test edit: pin and linux-x64-gnu digests set to this version"); }
+  const swaps = [["\"@trycua/cua-driver\":`0.37.0`", `"@trycua/cua-driver":\`${version}\``]];
+  for (const n of Object.keys(rec)) { const now = createHash("sha256").update(readFileSync(join(drv(`cua-driver-${plat}`), n))).digest("hex"); swaps.push([rec[n], now]); rec[n] = now; }
+  writeFileSync(manifest, JSON.stringify(j, null, 2)); // the build also inlines this manifest in dist/driver-artifacts-*.mjs
+  for (const f of readdirSync(join(pkgRoot, "dist")).filter((x) => /^driver-artifacts-.*\.mjs$/.test(x))) { let t = readFileSync(join(pkgRoot, "dist", f), "utf8"); const hits = swaps.map(([a, b]) => { const n = t.split(a).length - 1; t = t.replaceAll(a, b); return n; }); writeFileSync(join(pkgRoot, "dist", f), t); if (Math.max(...hits)) console.log(`test edit in ${f}: pin and linux-x64-gnu digests set to ${version} (${hits.join("+")} replacements)`); } }
 const plugins = { plugins: { entries: { "cua-computer": { enabled: true } } } };
 const gw = gateway("nodehost", PORT, plugins); await gw.waitReady();
-const doc = await gw.cli(["doctor", "--lint", "--only", "cua-computer/driver-artifacts"]); console.log("doctor cua-computer/driver-artifacts:", (doc.stdout + doc.stderr).trim().split("\n").slice(-3).join(" / ").slice(0, 400));
+const doc = await gw.cli(["doctor", "--lint", "--only", "cua-computer/driver-artifacts"]); console.log("doctor cua-computer/driver-artifacts:", (doc.stdout + doc.stderr).trim().split("\n").slice(-3).join(" / ").slice(0, 330));
 const root = "/tmp/nh"; const rep = `${root}/reports`; for (const d of ["state", "home", "reports"]) mkdirSync(`${root}/${d}`, { recursive: true, mode: 0o700 });
 writeFileSync(`${root}/state/openclaw.json`, JSON.stringify({ gateway: { mode: "remote", remote: { url: `ws://127.0.0.1:${PORT}`, token: TOKEN } }, ...plugins }), { mode: 0o600 });
 const env = { ...process.env, HOME: `${root}/home`, OPENCLAW_STATE_DIR: `${root}/state`, OPENCLAW_CONFIG_PATH: `${root}/state/openclaw.json`, OPENCLAW_GATEWAY_TOKEN: TOKEN, NODE_OPTIONS: `--expose-gc --report-on-signal --report-signal=SIGUSR2 --report-directory=${rep} --report-exclude-network` };
@@ -22,11 +24,11 @@ const start = () => { const p = spawn("node", [OC, "node", "run", "--host", "127
 let node = start(); const fail = async (why) => { console.log("FAILED:", why); console.log("--- node log\n" + readFileSync(`${root}/node.log`, "utf8").slice(-3500)); console.log("--- gateway log\n" + gw.text().slice(-2500)); process.exit(1); };
 const c = await connect(PORT, { scopes: ["operator.admin", "operator.read", "operator.write", "operator.pairing"] });
 let me; const seen = new Set();
-for (let i = 0; i < 90 && !me; i++) {
+for (let i = 0; i < 60 && !me; i++) {
   for (const kind of ["device", "node"]) { const l = await c.request(`${kind}.pair.list`, {}); if (!l.ok) { if (i === 0) console.log(kind, JSON.stringify(l.error)); continue; }
     for (const r of l.payload.pending ?? []) { const a = await c.request(`${kind}.pair.approve`, { requestId: r.requestId }); const k = kind + r.requestId; if (!seen.has(k)) console.log(`approve ${kind} pairing: ${a.ok ? "ok" : JSON.stringify(a.error)}`); seen.add(k); } }
   const n = await c.request("node.list", {}); me = (n.payload?.nodes ?? []).find((x) => x.connected && (x.commands ?? []).includes("screen.snapshot"));
-  if (i === 30 || i === 60) { console.log("nodes so far:", JSON.stringify((n.payload?.nodes ?? []).map((x) => ({ connected: x.connected, commands: x.commands?.length, caps: x.caps })))); node.kill("SIGTERM"); await sleep(1500); node = start(); }
+  if (i === 25) { console.log("nodes so far:", JSON.stringify((n.payload?.nodes ?? []).map((x) => ({ connected: x.connected, commands: x.commands?.length, caps: x.caps })))); node.kill("SIGTERM"); await sleep(1500); node = start(); }
   await sleep(1000); }
 if (!me) await fail("no connected node with screen.snapshot");
 console.log("node connected; computer commands:", me.commands.filter((x) => /screen|computer/.test(x)).join(", "));

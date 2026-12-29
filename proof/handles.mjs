@@ -19,8 +19,7 @@ const row = async (l) => console.log(`| ${l} | ${handles()} | ${rss()} | ${await
 await row("0 (session started)");
 const first = await session.getDesktopState({}); const keys = Object.keys(first).join(",");
 for (const total of [100, 200, 400]) { const from = total === 100 ? 1 : total / 2; for (let i = from; i < total; i++) await session.getDesktopState({}); await row(`${total} getDesktopState (what screen.snapshot calls)`); }
-for (let i = 0; i < 2000; i++) await session.getScreenSize({});
-await row("+ 2000 getScreenSize");
+if (session.getScreenSize) { for (let i = 0; i < 2000; i++) await session.getScreenSize({}); await row("+ 2000 getScreenSize"); } else console.log("(this version has no session.getScreenSize)");
 if (globalThis.gc) { globalThis.gc(); await new Promise((r) => setTimeout(r, 500)); await row("after a forced garbage collection"); }
 console.log(`getDesktopState returns: ${keys}`);
 await session.endSession({ session: publicSession }); session.close(); await runtime.shutdown(); process.exit(0);

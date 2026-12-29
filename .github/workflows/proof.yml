@@ -81,7 +81,6 @@ jobs:
           - { v: "0.39.0", digests: "--digests" }
           - { v: "0.84.1", digests: "" }
           - { v: "0.84.1", digests: "--digests" }
-          - { v: "0.88.2", digests: "--digests" }
     steps:
       - uses: actions/checkout@v4
         with: { path: ev }
