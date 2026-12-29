@@ -64,7 +64,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xauth dbus-x11 openbox at-spi2-core x11-apps >/dev/null
-      - run: mkdir -p /tmp/oc && cd /tmp/oc && echo '{"private":true,"overrides":{"@trycua/cua-driver":"${{ matrix.v }}"}}' > package.json && npm i --no-audit --no-fund --loglevel=error openclaw@2026.12.23
+      - run: mkdir -p /tmp/oc && cd /tmp/oc && echo '{"private":true,"overrides":{"@trycua/cua-driver":"${{ matrix.v }}","@trycua/cua-driver-linux-x64-gnu":"${{ matrix.v }}"}}' > package.json && npm i --no-audit --no-fund --loglevel=error openclaw@2026.12.23 && find . -path "*@trycua/cua-driver*" -name package.json -maxdepth 9 | xargs -n1 node -p "const j=JSON.parse(require('fs').readFileSync(process.argv[1])); j.name+' '+j.version"
       - name: Count
         env: { OC_ENTRY: /tmp/oc/node_modules/openclaw/openclaw.mjs }
         run: |
