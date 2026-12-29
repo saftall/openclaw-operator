@@ -53,7 +53,8 @@ jobs:
           cd /tmp/drv
           xvfb-run -a --server-args="-screen 0 1280x800x24" dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & xclock >/dev/null 2>&1 & sleep 2; timeout 900 node --expose-gc handles.mjs'
   node-host:
-    name: "openclaw 2026.12.23 node host, cua-driver ${{ matrix.v }}"
+    name: "openclaw 2026.12.23 node host, cua-driver ${{ matrix.v }}${{ matrix.v == '0.84.1' && ' (expected to fail)' || '' }}"
+    continue-on-error: ${{ matrix.v == '0.84.1' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
@@ -70,7 +71,8 @@ jobs:
         run: |
           xvfb-run -a --server-args="-screen 0 1280x800x24" dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & xclock >/dev/null 2>&1 & sleep 2; timeout 1100 node proof/node-host.mjs'
   adapter:
-    name: "openclaw main, cua-driver ${{ matrix.v }} ${{ matrix.digests }}"
+    name: "openclaw main, cua-driver ${{ matrix.v }} ${{ matrix.digests }}${{ matrix.v == '0.84.1' && ' (expected to fail)' || '' }}"
+    continue-on-error: ${{ matrix.v == '0.84.1' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
@@ -78,9 +80,9 @@ jobs:
       matrix:
         include:
           - { v: "0.37.0", digests: "" }
-          - { v: "0.39.0", digests: "--digests" }
+          - { v: "0.39.0", digests: "with digests" }
           - { v: "0.84.1", digests: "" }
-          - { v: "0.84.1", digests: "--digests" }
+          - { v: "0.84.1", digests: "with digests" }
     steps:
       - uses: actions/checkout@v4
         with: { path: ev }
@@ -91,7 +93,7 @@ jobs:
       - name: Pin and install
         working-directory: src
         run: |
-          node ../ev/proof/bump.mjs ${{ matrix.v }} ${{ matrix.digests }}
+          node ../ev/proof/bump.mjs ${{ matrix.v }} ${{ matrix.digests && '--digests' || '' }}
           git diff --stat
           npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error
           pnpm install --no-frozen-lockfile --config.minimum-release-age=0 --config.minimum-release-age-strict=false 2>&1 | tail -5

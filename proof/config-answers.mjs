@@ -2,7 +2,7 @@
 // Every case runs against the published package. "cli" = `openclaw gateway call config.patch`; "other" = a WebSocket client (id gateway-client, mode backend).
 import { gateway, connect, sleep, TOKEN } from "./lib.mjs";
 const rows = [];
-async function patch(gw, client, label, change, watch = 150000) {
+async function patch(gw, client, label, change, watch = 90000) {
   for (let i = 0; i < 300 && !(await gw.health()); i++) await sleep(200);
   let hash;
   if (client === "cli") { const r = await gw.cli(["gateway", "call", "config.get", "--port", String(gw.port), "--token", TOKEN, "--json"]); const j = JSON.parse(r.stdout); hash = (j.result ?? j.payload ?? j).hash; }
@@ -17,13 +17,14 @@ async function patch(gw, client, label, change, watch = 150000) {
     const ok = await gw.health(); const now = Date.now() - t0;
     if (!ok && down === undefined) down = now;
     if (gw.ready() > before && ok) { up = now; break; }
+    if (gw.exited() !== undefined) throw new Error(`${label}: the Gateway process ended (${gw.exited()}) and nothing restarted it`);
     await sleep(100);
   }
   const restarted = gw.ready() > before; const s = (ms) => ms === undefined ? "?" : (ms / 1000).toFixed(1); const o = [`--- ${label} [client: ${client}] ${JSON.stringify(change)}`];
   if (err) o.push(`answer: ERROR ${err.code}: ${err.message}`, ...(err.details ? [`        details: ${JSON.stringify(err.details).slice(0, 400)}`] : []));
   else o.push(`answer: ok=${ans.ok} keys=${Object.keys(ans).join(",")}`, `        requiresRestart=${ans.sentinel?.payload?.stats?.requiresRestart} restart=${ans.restart === undefined ? "absent" : JSON.stringify({ ok: ans.restart?.ok, mode: ans.restart?.mode, delayMs: ans.restart?.delayMs })} restartPending=${ans.restartPending === undefined ? "absent" : ans.restartPending}`);
-  o.push(`gateway: answered after ${s(answered)} s; ${restarted ? `restarted by itself (stopped answering at ${s(down)} s, ready again at ${s(up)} s)` : `did not restart in the ${watch / 1000} s I watched`}`); console.log(o.join("\n"));
-  rows.push([label, client, err ? `error ${err.code}` : "ok", ans?.sentinel?.payload?.stats?.requiresRestart ?? "-", ans ? (ans.restart === undefined ? "absent" : `present (mode ${ans.restart?.mode ?? "?"})`) : "-", ans ? (ans.restartPending === undefined ? "absent" : String(ans.restartPending)) : "-", restarted ? `yes, after ${s(down)} s` : `no (${watch / 1000} s)`]);
+  o.push(`gateway: answered after ${s(answered)} s; ${restarted ? `restarted by itself (stopped answering at ${s(down)} s, ready again at ${s(up)} s)` : (down === undefined ? `kept answering, no restart in the ${watch / 1000} s I watched` : `stopped answering at ${s(down)} s and did not come back`)}`); console.log(o.join("\n"));
+  rows.push([label, client, err ? `error ${err.code}` : "ok", ans?.sentinel?.payload?.stats?.requiresRestart ?? "-", ans ? (ans.restart === undefined ? "absent" : `present (mode ${ans.restart?.mode ?? "?"})`) : "-", ans ? (ans.restartPending === undefined ? "absent" : String(ans.restartPending)) : "-", restarted ? `yes, after ${s(down)} s` : (down === undefined ? `no (watched ${watch / 1000} s)` : "stopped, did not come back")]);
 }
 const off = { gateway: { reload: { mode: "off" } } }, on = { gateway: { reload: { mode: "hybrid" } } }; const key = (n) => ({ env: { vars: { [n]: "1" } } });
 const w = process.argv[2]; const port = w === "cli" ? 18811 : 18821; const a = gateway(`cfg-${w}-a`, port), b = gateway(`cfg-${w}-b`, port + 5); // two independent Gateways, so the cases do not touch each other

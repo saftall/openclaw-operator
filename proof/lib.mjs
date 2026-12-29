@@ -10,13 +10,16 @@ export function gateway(name, port, extra = {}, env = {}) {
   const root = `/tmp/gw-${name}`; mkdirSync(`${root}/state`, { recursive: true, mode: 0o700 }); mkdirSync(`${root}/home`, { recursive: true, mode: 0o700 });
   const cfg = `${root}/state/openclaw.json`;
   if (!existsSync(cfg)) writeFileSync(cfg, JSON.stringify({ gateway: { mode: "local", port, auth: { mode: "token", token: TOKEN } }, ...extra }), { mode: 0o600 });
-  const e = { ...process.env, HOME: `${root}/home`, OPENCLAW_STATE_DIR: `${root}/state`, OPENCLAW_CONFIG_PATH: cfg, OPENCLAW_DISABLE_BONJOUR: "1", OPENCLAW_NO_AUTO_UPDATE: "1", DO_NOT_TRACK: "1", ...env };
+  // The CI runner is itself a systemd service. Its markers would make the Gateway exit and wait for a supervisor that is not there.
+  const plain = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(INVOCATION_ID|SYSTEMD_EXEC_PID|JOURNAL_STREAM|NOTIFY_SOCKET|LAUNCH_.*|XPC_SERVICE_NAME|OPENCLAW_SYSTEMD_UNIT|OPENCLAW_SERVICE_.*|OPENCLAW_SUPERVISOR.*)$/.test(k)));
+  const e = { ...plain, HOME: `${root}/home`, OPENCLAW_STATE_DIR: `${root}/state`, OPENCLAW_CONFIG_PATH: cfg, OPENCLAW_DISABLE_BONJOUR: "1", OPENCLAW_NO_AUTO_UPDATE: "1", DO_NOT_TRACK: "1", ...env };
   const log = `${root}/gw.log`; const out = createWriteStream(log, { flags: "a" });
   const p = spawn("node", [OC, "gateway", "--allow-unconfigured", "--bind", "loopback", "--port", String(port)], { env: e });
   p.stdout.pipe(out, { end: false }); p.stderr.pipe(out, { end: false });
   writeFileSync(log, ""); const text = () => readFileSync(log, "utf8").replace(/\x1b\[[0-9;]*m/g, "");
   const ready = () => (text().match(/\[gateway\] ready/g) ?? []).length;
-  return { name, port, root, env: e, p, text, ready,
+  let exited; p.on("exit", (code, signal) => { exited = signal ?? code; });
+  return { name, port, root, env: e, p, text, ready, exited: () => exited,
     async waitReady(n = 1, ms = 240000) { const t = Date.now(); while (ready() < n) { if (Date.now() - t > ms) { console.log(text().slice(-3000)); throw new Error("gateway not ready"); } await sleep(250); } },
     health: async () => { try { const r = await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(1000) }); return r.status === 200; } catch { return false; } },
     cli: (args) => new Promise((res) => execFile("node", [OC, ...args], { env: e, maxBuffer: 1 << 26 }, (err, stdout, stderr) => res({ code: err?.code ?? 0, stdout, stderr }))),
