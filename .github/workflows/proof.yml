@@ -1,14 +1,14 @@
-name: proof-210145
+name: proof-210145-relay
 on:
   push:
-    branches: ["evidence/openclaw-210145"]
+    branches: ["evidence/openclaw-210145-relay"]
 permissions: { contents: read }
-env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1", FIX: "fb04a0e08e76edc5b90af74d440028b5cbc2283e", OLD: "1ae8cd4bc22e28ea1483357522714b8b9fe4db10", MAIN: "a94c6e70b55d3c40b3eeb3ec54f9a9c86915e717" }
+env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1", FIX: "fb04a0e08e76edc5b90af74d440028b5cbc2283e", MAIN: "a94c6e70b55d3c40b3eeb3ec54f9a9c86915e717" }
 jobs:
-  checks:
-    name: "checks, ${{ matrix.on }}"
+  relay:
+    name: "every Talk relay test file, ${{ matrix.on }}"
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix: { on: ["PR branch", "merged into main"] }
@@ -29,59 +29,11 @@ jobs:
         run: |
           npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error
           pnpm install --frozen-lockfile 2>&1 | tail -4
-      - name: Format and lint of the changed files
-        if: always()
+      - name: Relay tests
         working-directory: src
         run: |
-          f="$(git diff --name-only $OLD $FIX)"; echo "$f"
-          npx --no-install oxfmt --check $f; a=$?
-          node scripts/run-oxlint.mjs --tsconfig extensions/tsconfig.json $(echo "$f" | grep '\.ts$'); b=$?
-          pnpm format:docs:check 2>&1 | tail -5; c=${PIPESTATUS[0]}
-          pnpm docs:budget 2>&1 | tail -5; d=${PIPESTATUS[0]}
-          echo "format $a lint $b docs-format $c docs-budget $d"; exit $((a+b+c+d))
+          f="$(git ls-files 'src/gateway/talk/relay/*.test.ts')"; echo "$f"; echo "files: $(echo "$f" | wc -l)"
+          pnpm test $f 2>&1 | tee /tmp/relay.log | tail -40; r=${PIPESTATUS[0]}
+          echo "== provider-failure-log:"; sed 's/\x1b\[[0-9;]*m//g' /tmp/relay.log | grep "provider-failure-log" | cut -c1-240
+          sed 's/\x1b\[[0-9;]*m//g' /tmp/relay.log | grep -E "Test Files|^ *Tests "; exit $r
         shell: bash {0}
-      - name: Tests of the OpenAI realtime files
-        if: always()
-        working-directory: src
-        run: pnpm test $(ls extensions/openai/realtime-*.test.ts | grep -v live.test) 2>&1 | tail -60; exit ${PIPESTATUS[0]}
-      - name: The new tests on the old source (must fail)
-        if: always() && matrix.on == 'PR branch'
-        working-directory: src
-        run: |
-          git checkout -q $OLD -- extensions/openai/realtime-provider-shared.ts
-          pnpm test extensions/openai/realtime-quicksilver-gateway-errors.test.ts extensions/openai/realtime-voice-bridge-events.test.ts 2>&1 | tail -70; r=${PIPESTATUS[0]}
-          git checkout -q $FIX -- extensions/openai/realtime-provider-shared.ts; git status --short; echo "exit code on the old source: $r"; test $r -ne 0
-        shell: bash {0}
-      - name: Tests of the Talk relay
-        if: always()
-        working-directory: src
-        run: pnpm test src/gateway/talk/relay 2>&1 | tail -40; exit ${PIPESTATUS[0]}
-      - name: Types, extensions and their tests
-        if: always()
-        working-directory: src
-        run: export NODE_OPTIONS=--max-old-space-size=12000; pnpm tsgo:extensions 2>&1 | tail -20; a=${PIPESTATUS[0]}; pnpm tsgo:extensions:test 2>&1 | tail -20; b=${PIPESTATUS[0]}; echo "types $a, types of tests $b"; exit $((a+b))
-        shell: bash {0}
-  gateway:
-    name: "real Gateway, ${{ matrix.which }}"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    continue-on-error: ${{ matrix.which == 'before (expected to fail)' }}
-    strategy:
-      fail-fast: false
-      matrix: { which: ["before (expected to fail)", "after"] }
-    steps:
-      - uses: actions/checkout@v4
-        with: { path: ev }
-      - uses: actions/checkout@v4
-        with: { repository: saftall/openclaw, ref: "${{ matrix.which == 'after' && 'fb04a0e08e76edc5b90af74d440028b5cbc2283e' || '1ae8cd4bc22e28ea1483357522714b8b9fe4db10' }}", path: src, persist-credentials: false }
-      - uses: actions/setup-node@v4
-        with: { node-version: "24" }
-      - name: Build
-        working-directory: src
-        run: |
-          npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error
-          pnpm install --frozen-lockfile 2>&1 | tail -3
-          NODE_OPTIONS=--max-old-space-size=12000 pnpm build:docker 2>&1 | tail -8; test ${PIPESTATUS[0]} = 0 && git rev-parse HEAD && node openclaw.mjs --version
-      - name: Four provider errors
-        env: { OC_ENTRY: "${{ github.workspace }}/src/openclaw.mjs" }
-        run: cd ev && node proof/talk-private.mjs
