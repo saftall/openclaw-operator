@@ -1,117 +1,79 @@
-name: proof-2026-12-29
+name: proof-210145
 on:
   push:
-    branches: ["evidence/**"]
+    branches: ["evidence/openclaw-210145"]
 permissions: { contents: read }
-env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1" }
+env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1", FIX: "ae5304ee524af5ba0ee1f0d8977696e66576050b", OLD: "1ae8cd4bc22e28ea1483357522714b8b9fe4db10", MAIN: "a94c6e70b55d3c40b3eeb3ec54f9a9c86915e717" }
 jobs:
-  published:
-    name: "openclaw ${{ matrix.oc }}, ${{ matrix.part }}"
+  checks:
+    name: "checks, ${{ matrix.on }}"
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        oc: ["2026.12.23", "2026.12.24-beta.3"]
-        part: [config-cli, config-other, talk-error, voice-language]
+      matrix: { on: ["PR branch", "merged into main"] }
     steps:
       - uses: actions/checkout@v4
+        with: { repository: saftall/openclaw, ref: "ae5304ee524af5ba0ee1f0d8977696e66576050b", path: src, fetch-depth: 0, filter: "blob:none", persist-credentials: false }
+      - name: Merge
+        if: matrix.on == 'merged into main'
+        working-directory: src
+        run: |
+          git config user.name proof; git config user.email proof@example.invalid
+          git fetch -q --filter=blob:none https://github.com/openclaw/openclaw.git $MAIN
+          git checkout -q FETCH_HEAD && git merge --no-edit $FIX 2>&1 | tail -3 && git log --oneline -1
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
-      - name: Install the published package
-        run: mkdir -p /tmp/oc && cd /tmp/oc && npm init -y >/dev/null && npm i --no-audit --no-fund --loglevel=error "openclaw@${{ matrix.oc }}" && node node_modules/openclaw/openclaw.mjs --version
-      - name: Run
-        env: { OC_ENTRY: /tmp/oc/node_modules/openclaw/openclaw.mjs }
+      - name: Install
+        working-directory: src
         run: |
-          set -o pipefail
-          node --version
-          case "${{ matrix.part }}" in
-            config-cli) node proof/config-answers.mjs cli ;;
-            config-other) node proof/config-answers.mjs other ;;
-            talk-error) node proof/talk-error.mjs ;;
-            voice-language)
-              export HOME=/tmp/vh OPENCLAW_STATE_DIR=/tmp/vh/state; mkdir -p $OPENCLAW_STATE_DIR
-              node $OC_ENTRY plugins install "@openclaw/voice-call@${{ matrix.oc }}" 2>&1 | tail -4
-              m=$(find -L /tmp/vh -path '*voice-call/package.json' -not -path '*/voice-call/node_modules/*' | head -1); echo "plugin: $(node -p "const j=require('$m'); j.name+' '+j.version")"
-              d=$(dirname "$(find -L "$(dirname "$m")" -name 'plivo-*' -not -path '*/node_modules/*' | head -1)"); node proof/voice-language.mjs "$d" ;;
-          esac
-  driver-handles:
-    name: "cua-driver ${{ matrix.v }}, handles"
+          npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error
+          pnpm install --frozen-lockfile 2>&1 | tail -4
+      - name: Format and lint of the changed files
+        if: always()
+        working-directory: src
+        run: |
+          f="$(git diff --name-only $OLD $FIX)"; echo "$f"
+          npx --no-install oxfmt --check $f; a=$?
+          node scripts/run-oxlint.mjs --tsconfig extensions/tsconfig.json $(echo "$f" | grep '\.ts$'); b=$?
+          pnpm format:docs:check 2>&1 | tail -5; c=${PIPESTATUS[0]}
+          pnpm docs:budget 2>&1 | tail -5; d=${PIPESTATUS[0]}
+          echo "format $a lint $b docs-format $c docs-budget $d"; exit $((a+b+c+d))
+        shell: bash {0}
+      - name: Tests of the OpenAI realtime files
+        if: always()
+        working-directory: src
+        run: pnpm test $(ls extensions/openai/realtime-*.test.ts | grep -v live.test) 2>&1 | tail -60; exit ${PIPESTATUS[0]}
+      - name: Tests of the Talk relay
+        if: always()
+        working-directory: src
+        run: pnpm test src/gateway/talk/relay 2>&1 | tail -40; exit ${PIPESTATUS[0]}
+      - name: Types, extensions and their tests
+        if: always()
+        working-directory: src
+        run: export NODE_OPTIONS=--max-old-space-size=12000; pnpm tsgo:extensions 2>&1 | tail -20; a=${PIPESTATUS[0]}; pnpm tsgo:extensions:test 2>&1 | tail -20; b=${PIPESTATUS[0]}; echo "types $a, types of tests $b"; exit $((a+b))
+        shell: bash {0}
+  gateway:
+    name: "real Gateway, ${{ matrix.which }}"
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 60
+    continue-on-error: ${{ matrix.which == 'before (expected to fail)' }}
     strategy:
       fail-fast: false
-      matrix: { v: ["0.37.0", "0.39.0", "0.84.1", "0.88.2"] }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: "24" }
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xauth dbus-x11 openbox at-spi2-core x11-apps >/dev/null
-      - run: mkdir -p /tmp/drv && cp proof/handles.mjs /tmp/drv/ && cd /tmp/drv && npm init -y >/dev/null && npm i --no-audit --no-fund --loglevel=error "@trycua/cua-driver@${{ matrix.v }}"
-      - name: Count
-        run: |
-          cd /tmp/drv
-          xvfb-run -a --server-args="-screen 0 1280x800x24" dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & xclock >/dev/null 2>&1 & sleep 2; timeout 900 node --expose-gc handles.mjs'
-  node-host:
-    name: "openclaw 2026.12.23 node host, cua-driver ${{ matrix.v }}${{ matrix.v == '0.84.1' && ' (expected to fail)' || '' }}"
-    continue-on-error: ${{ matrix.v == '0.84.1' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix: { v: ["0.37.0", "0.39.0", "0.84.1"] }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: "24" }
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xauth dbus-x11 openbox at-spi2-core x11-apps >/dev/null
-      - run: mkdir -p /tmp/oc && cd /tmp/oc && echo '{"private":true,"overrides":{"@trycua/cua-driver":"${{ matrix.v }}","@trycua/cua-driver-linux-x64-gnu":"${{ matrix.v }}"}}' > package.json && npm i --no-audit --no-fund --loglevel=error openclaw@2026.12.23 && find . -path "*@trycua/cua-driver*" -name package.json -maxdepth 9 | xargs -n1 node -p "const j=JSON.parse(require('fs').readFileSync(process.argv[1])); j.name+' '+j.version"
-      - name: Count
-        env: { OC_ENTRY: /tmp/oc/node_modules/openclaw/openclaw.mjs }
-        run: |
-          xvfb-run -a --server-args="-screen 0 1280x800x24" dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & xclock >/dev/null 2>&1 & sleep 2; timeout 1100 node proof/node-host.mjs'
-  adapter:
-    name: "openclaw main, cua-driver ${{ matrix.v }} ${{ matrix.digests }}${{ matrix.v == '0.84.1' && ' (expected to fail)' || '' }}"
-    continue-on-error: ${{ matrix.v == '0.84.1' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { v: "0.37.0", digests: "" }
-          - { v: "0.39.0", digests: "with digests" }
-          - { v: "0.84.1", digests: "" }
-          - { v: "0.84.1", digests: "with digests" }
+      matrix: { which: ["before (expected to fail)", "after"] }
     steps:
       - uses: actions/checkout@v4
         with: { path: ev }
       - uses: actions/checkout@v4
-        with: { repository: openclaw/openclaw, ref: cd8a4d1cf9392b6a833e52bccdcb0cc40fa484b6, path: src, persist-credentials: false }
+        with: { repository: saftall/openclaw, ref: "${{ matrix.which == 'after' && 'ae5304ee524af5ba0ee1f0d8977696e66576050b' || '1ae8cd4bc22e28ea1483357522714b8b9fe4db10' }}", path: src, persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
-      - name: Pin and install
+      - name: Build
         working-directory: src
         run: |
-          node ../ev/proof/bump.mjs ${{ matrix.v }} ${{ matrix.digests && '--digests' || '' }}
-          git diff --stat
           npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error
-          pnpm install --no-frozen-lockfile --config.minimum-release-age=0 --config.minimum-release-age-strict=false 2>&1 | tail -5
-          node -p "'installed driver: '+require('./extensions/cua-computer/node_modules/@trycua/cua-driver/package.json').version"
-      - name: Native file check of the plugin
-        if: always()
-        working-directory: src
-        run: |
-          cat > extensions/cua-computer/zz-verify.ts <<'T'
-          import { verifyInstalledCuaDriverArtifacts } from "./src/driver-artifacts.js";
-          console.log(JSON.stringify(verifyInstalledCuaDriverArtifacts(), null, 1));
-          T
-          node --import ./scripts/tsx.mjs extensions/cua-computer/zz-verify.ts; rm extensions/cua-computer/zz-verify.ts
-      - name: Tests of extensions/cua-computer
-        if: always()
-        working-directory: src
-        run: pnpm test extensions/cua-computer 2>&1 | tail -60; exit ${PIPESTATUS[0]}
-      - name: Type check of the extensions
-        if: always()
-        working-directory: src
-        run: NODE_OPTIONS=--max-old-space-size=12000 pnpm tsgo:extensions 2>&1 | tail -40; exit ${PIPESTATUS[0]}
+          pnpm install --frozen-lockfile 2>&1 | tail -3
+          NODE_OPTIONS=--max-old-space-size=12000 pnpm build:docker 2>&1 | tail -8; test ${PIPESTATUS[0]} = 0 && git rev-parse HEAD && node openclaw.mjs --version
+      - name: Four provider errors
+        env: { OC_ENTRY: "${{ github.workspace }}/src/openclaw.mjs" }
+        run: cd ev && node proof/talk-private.mjs
