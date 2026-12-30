@@ -1,24 +1,20 @@
-name: proof-cua-039-wayland
+name: proof-cua-039-docs
 on:
   push:
     branches: ["evidence/openclaw-cua-039-wayland"]
-permissions: { contents: read, actions: read }
-env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1" }
+permissions: { contents: read }
 jobs:
-  wayland:
-    name: "paired node on GNOME Wayland, portal refusal and grant"
+  docs:
+    name: "docs checks"
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with: { repository: saftall/openclaw, ref: "071c5a9e8bdba0f414a3a64bdd99fa32407f7e3d", fetch-depth: 3, persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq gnome-shell xwayland dbus-x11 libglib2.0-bin xdg-desktop-portal xdg-desktop-portal-gnome gnome-calculator python3-pil >/dev/null
-      - uses: actions/download-artifact@v4
-        with: { path: pkg, run-id: 52658361614, github-token: "${{ github.token }}" } # the npm packages of main and of the branch, built in that run
-      - name: Install both packages
-        run: |
-          for w in main branch; do npm i --prefix "/tmp/oc-$w" --no-audit --no-fund --loglevel=error "./pkg/openclaw-$w/openclaw.tgz"; done
-          echo "OC_MAIN=/tmp/oc-main/node_modules/openclaw/openclaw.mjs" >> "$GITHUB_ENV"; echo "OC_BRANCH=/tmp/oc-branch/node_modules/openclaw/openclaw.mjs" >> "$GITHUB_ENV"; echo "OC_ENTRY=/tmp/oc-branch/node_modules/openclaw/openclaw.mjs" >> "$GITHUB_ENV"
-      - name: As documented, then with the Wayland switch
-        run: dbus-run-session -- bash proof/wayland-session.sh timeout 1200 node proof/node-wayland.mjs
+      - run: |
+          npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error; pnpm install --frozen-lockfile 2>&1 | tail -2
+          git diff --stat HEAD~1; r=0; npx --no-install oxfmt --check docs/nodes/computer-use.md || r=1
+          for s in format:docs:check docs:budget docs:check-mdx docs:check-links; do pnpm $s > /tmp/o 2>&1; c=$?; echo "$s exit $c"; [ $c = 0 ] || { tail -20 /tmp/o; r=1; }; done; exit $r
+        shell: bash {0}
