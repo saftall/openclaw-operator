@@ -20,6 +20,9 @@ approve() { for _ in $(seq 1 "$1"); do
     node -e 'const t=require("fs").readFileSync(process.argv[1],"utf8");const j=JSON.parse(t.slice(t.indexOf("{")));process.exit((j.paired??[]).some((n)=>n.connected||n.connectedAtMs)&&!(j.pending??[]).length?0:1)' "$W/nodes.json" 2>/dev/null && return 0
     sleep 5; done; echo "node list at the end:"; head -c 1500 "$W/nodes.json"; tail -5 "$W/nodes.err"; return 1; }
 shot() { OPENCLAW_CONFIG_PATH="$W/gateway.json" OPENCLAW_STATE_DIR="$W/agent-state" node --import tsx scripts/dev/zz-app-shot.ts "$1" "$OUT/$2"; }
+allow() { for n in 1 2 3; do echo "prompts, round $n:"; r="$(perl -e 'alarm 120; exec @ARGV' osascript "$EV/proof/allow.applescript" 2>&1)"; echo "$r" | cut -c1-200
+    case "$r" in *"pressed: true"*) ;; *) [ "${1:-}" = coordinates ] && [ $n = 1 ] && perl -e 'alarm 30; exec @ARGV' osascript -e 'tell application "System Events" to click at {541, 431}' 2>&1 | cut -c1-200;; esac; sleep 4; screencapture -x "$OUT/prompt-$2-$n.png"
+    case "$r" in *"pressed: true"*) ;; *) [ $n -gt 1 ] && return;; esac; done; }
 say "Prepare upstream's live rig (scripts/dev/computer-use-macos-live-rig.sh)"; mkdir -p "$W"; "$RIG" prepare $P $PORT "$APP" "$W" cua || exit 1
 cp "$EV/proof/app-shot.ts" scripts/dev/zz-app-shot.ts
 nohup "$RIG" gateway "$W" > "$OUT/gateway.log" 2>&1 &
@@ -30,10 +33,14 @@ say "2. Grant Accessibility and Screen Recording to the app itself (nobody can c
 codesign -d -r- "$APP" 2>/dev/null | sed -n 's/^#* *designated => //p' > "$W/req.txt"; cat "$W/req.txt"; csreq -r "$W/req.txt" -b "$W/req.bin" || csreq -r- -b "$W/req.bin" < "$W/req.txt"; HEX="$(xxd -p "$W/req.bin" | tr -d '\n')"; echo "requirement: ${#HEX} hex digits"
 for S in kTCCServiceAccessibility kTCCServiceScreenCapture; do tcc "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, indirect_object_identifier_type, indirect_object_identifier, flags, last_modified) VALUES ('$S', '$BID', 0, 2, 4, 1, X'$HEX', 0, 'UNUSED', 0, CAST(strftime('%s','now') AS INTEGER));"; done
 sudo pkill -x tccd; sleep 3; tcc "SELECT service, client, auth_value FROM access WHERE client LIKE '%openclaw%';"
-say "3. The app with its own permissions"; T0="$(date '+%Y-%m-%d %H:%M:%S')"; openapp 2; sleep 20; approve 24; procs; shot 25 desktop; B=$?
+for C in /bin/bash /usr/bin/osascript; do tcc "INSERT OR IGNORE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags, last_modified) VALUES ('kTCCServiceAccessibility', '$C', 1, 2, 4, 1, 0, 'UNUSED', 0, CAST(strftime('%s','now') AS INTEGER));"; done
+say "3. The app with its own permissions, while nobody answers the prompt macOS shows on top of them"; T0="$(date '+%Y-%m-%d %H:%M:%S')"; openapp 2; sleep 20; approve 24; procs; shot 25 unanswered; U=$?
+screencapture -x "$OUT/desktop-2.png"
+say "4. Press Allow in that prompt; the same app process, then the app started again"; allow coordinates same; shot 25 same-process; V=$?
+stopapp; openapp 3; sleep 20; approve 24; shot 1 first; allow none again; shot 25 desktop; B=$?
 say "Who asked macOS for the permission"; sudo log show --start "$T0" --style compact --predicate 'subsystem == "com.apple.TCC"' 2>/dev/null | grep -E "kTCCServiceScreenCapture|kTCCServiceAccessibility|AttributionChain" | grep -iE "openclaw|cua" | sed -E 's/^.{0,60}tccd/tccd/' | cut -c1-420 | sort | uniq -c | sort -rn | head -12
-say "4. Upstream's own live proof with a TextEdit window in the background"; printf 'BEFORE' > /tmp/cua-target.txt; open -a TextEdit /tmp/cua-target.txt; sleep 6; open -a Calculator; sleep 4
+say "5. Upstream's own live proof with a TextEdit window in the background"; printf 'BEFORE' > /tmp/cua-target.txt; open -a TextEdit /tmp/cua-target.txt; sleep 6; open -a Calculator; sleep 4
 "$RIG" proof "$W" cua cua-target "typed through the bundled CUA driver" > "$OUT/proof.json" 2> "$OUT/proof.err"; C=$?; node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(JSON.stringify({provider:j.provider,screenshot:String(j.screenshot).slice(0,200),target:{app:j.target.appName,title:j.target.title},frontmost:j.frontmost,values:j.values,assertions:j.assertions},null,1))}catch(e){console.log("no result:",e.message)}' "$OUT/proof.json"; tail -c 900 "$OUT/proof.err"
-screencapture -x "$OUT/desktop-2.png"; cp "$W"/window-* "$OUT"/ 2>/dev/null; stopapp; pkill -f "gateway run"
+screencapture -x "$OUT/desktop-3.png"; cp "$W"/window-* "$OUT"/ 2>/dev/null; stopapp; pkill -f "gateway run"
 grep -iE "cua|computer" "$OUT/gateway.log" | cut -c1-240 | tail -15
-echo; echo "== without permissions: exit $A (wanted: not 0); with the app's own permissions: exit $B (wanted: 0); upstream's live proof: exit $C"; [ $A != 0 ] && [ $B = 0 ]
+echo; echo "== without permissions: exit $A (wanted: not 0); prompt unanswered: exit $U; after Allow, same process: exit $V; after Allow, app started again: exit $B (wanted: 0); upstream's live proof: exit $C (wanted: 0)"; [ $A != 0 ] && [ $B = 0 ] && [ $C = 0 ]

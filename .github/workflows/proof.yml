@@ -5,21 +5,25 @@ on:
 permissions: { contents: read }
 jobs:
   app:
-    name: "packaged OpenClaw.app with its own permissions, ${{ matrix.os }}"
+    name: "packaged OpenClaw.app, driver ${{ matrix.driver }}, ${{ matrix.os }}"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      matrix: { os: [macos-26, xcode-27] }
+      matrix:
+        include:
+          - { os: xcode-27, driver: "0.39.0", ref: "db9fcc5bce3c07d0951732d731dc6ca15b149642", key: "macapp-xcode-27-db9fcc5bce" }
+          - { os: xcode-27, driver: "0.37.0", ref: "d57a012975973062c43507caa587d140c8c215fd", key: "macapp-xcode-27-d57a012975" }
+          - { os: macos-26, driver: "0.39.0", ref: "db9fcc5bce3c07d0951732d731dc6ca15b149642", key: "macapp-macos-26-db9fcc5bce" }
     steps:
       - uses: actions/checkout@v4
         with: { path: ev }
       - uses: actions/cache/restore@v4
         id: built
-        with: { path: src, key: "macapp-${{ matrix.os }}-db9fcc5bce" }
+        with: { path: src, key: "${{ matrix.key }}" }
       - uses: actions/checkout@v4
         if: ${{ steps.built.outputs.cache-hit != 'true' }}
-        with: { repository: saftall/openclaw, ref: "db9fcc5bce3c07d0951732d731dc6ca15b149642", path: src, fetch-depth: 0, filter: "blob:none", persist-credentials: false }
+        with: { repository: saftall/openclaw, ref: "${{ matrix.ref }}", path: src, fetch-depth: 0, filter: "blob:none", persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
       - name: Tools
@@ -31,11 +35,11 @@ jobs:
         run: ALLOW_ADHOC_SIGNING=1 OPENCLAW_SKIP_MLX_TTS=1 BUILD_ARCHS=arm64 bash scripts/package-mac-app.sh > /tmp/package.log 2>&1; r=$?; tail -30 /tmp/package.log | cut -c1-300; [ $r = 0 ] || grep -nE "error:|ERROR" /tmp/package.log | head -30; exit $r
         shell: bash {0}
       - uses: actions/cache/save@v4
-        if: ${{ steps.built.outputs.cache-hit != 'true' }}
-        with: { path: src, key: "macapp-${{ matrix.os }}-db9fcc5bce" }
+        if: ${{ steps.built.outputs.cache-hit != 'true' && matrix.os == 'xcode-27' }}
+        with: { path: src, key: "${{ matrix.key }}" }
       - name: Screenshots through the app
         working-directory: src
         run: bash ../ev/proof/mac-app.sh "$GITHUB_WORKSPACE/ev"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
-        with: { name: "mac-app-${{ matrix.os }}", path: "~/out", retention-days: 30, if-no-files-found: ignore }
+        with: { name: "mac-app-${{ matrix.os }}-${{ matrix.driver }}", path: "~/out", retention-days: 30, if-no-files-found: ignore }
