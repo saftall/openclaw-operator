@@ -19,7 +19,7 @@ jobs:
         with: { repository: saftall/openclaw, ref: "80e1ce579569c2865370d40a4321045f72002968", path: src, fetch-depth: 2, persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xauth dbus-x11 openbox at-spi2-core x11-apps x11-utils xterm >/dev/null
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xauth dbus-x11 openbox at-spi2-core x11-apps x11-utils xterm gir1.2-gtk-3.0 gjs jq xdotool >/dev/null
       - name: Build
         working-directory: src
         run: |
@@ -31,3 +31,9 @@ jobs:
       - name: Input
         env: { OC_ENTRY: "${{ github.workspace }}/src/openclaw.mjs" }
         run: cd ev && xvfb-run -a --server-args="-screen 0 1280x800x24" dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & xclock >/dev/null 2>&1 & sleep 2; timeout 1100 node proof/node-act.mjs'
+      - name: The repository's own Linux X11 live proof
+        if: ${{ !cancelled() }}
+        run: xvfb-run -a --server-args="-screen 0 1280x800x24 -nolisten tcp" dbus-run-session -- bash ev/proof/rig-linux.sh "$PWD/src"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with: { name: "live-proof-${{ matrix.os }}-${{ matrix.which }}", path: /tmp/rig-out, if-no-files-found: warn }

@@ -42,8 +42,9 @@ const xt = execFileSync("sh", ["-c", "xwininfo -root -tree | grep -i xterm | hea
 const ev = win("Event Tester"), term = { x: g("Absolute upper-left X"), y: g("Absolute upper-left Y"), w: g("Width"), h: g("Height") }; console.log("xev window", JSON.stringify(ev), "xterm window", JSON.stringify(term));
 const executionId = randomUUID(); let bad = 0;
 const act = async (action, params) => { const s = await invoke("screen.snapshot", { executionId }); if (!s.ok) await fail("snapshot " + JSON.stringify(s.error)); const p = s.payload?.payload ?? JSON.parse(s.payload.payloadJSON);
-  return invoke("computer.act", { executionId, action, displayFrameId: p.displayFrameId, refWidth: p.width, ...params }); };
-const events = (t) => { const c = {}; for (const m of t.matchAll(/^(ButtonPress|ButtonRelease|MotionNotify|KeyPress) event[\s\S]*?(?=\n\n|$)/gm)) { const b = /button (\d)/.exec(m[0])?.[1]; const k = /keysym 0x[0-9a-f]+, (\w+)/.exec(m[0])?.[1]; const n = m[1] + (m[1].startsWith("Button") ? " " + b : k ? " " + k : ""); c[n] = (c[n] ?? 0) + 1; } return c; };
+  const pointer = action === "type" || action === "key" ? {} : { displayFrameId: p.displayFrameId }; // type and key are closed objects without displayFrameId
+  return invoke("computer.act", { executionId, action, ...pointer, refWidth: p.width, ...params }); };
+const events = (t) => { const c = {}; for (const m of t.matchAll(/^(ButtonPress|ButtonRelease|MotionNotify|KeyPress) event[\s\S]*?(?=\n\n|$(?![\s\S]))/gm)) { const b = /button (\d)/.exec(m[0])?.[1]; const k = /keysym 0x[0-9a-f]+, (\w+)/.exec(m[0])?.[1]; const n = m[1] + (m[1].startsWith("Button") ? " " + b : k ? " " + k : ""); c[n] = (c[n] ?? 0) + 1; } return c; };
 const at = { x: ev.x + 120, y: ev.y + 120 };
 const step = async (name, action, params, want) => { const mark = readFileSync(X, "utf8").length; const r = await act(action, params); await sleep(700); const got = events(readFileSync(X, "utf8").slice(mark)); const ok = r.ok && Object.entries(want).every(([k, n]) => (typeof n === "number" ? got[k] === n : (got[k] ?? 0) > 0)); if (!ok) bad++;
   delete got.MotionNotify; console.log(`| ${name} | ${r.ok ? "ok" : JSON.stringify(r.error).slice(0, 200)} | ${Object.entries(got).map(([k, n]) => `${n}x ${k}`).join(", ") || "-"} | ${ok} |`); };
