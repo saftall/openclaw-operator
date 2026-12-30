@@ -1,0 +1,1 @@
+{ "id": "proof-voice", "name": "Proof Voice", "description": "Realtime voice provider whose createBridge throws", "contracts": { "realtimeVoiceProviders": ["proof-voice"] }, "configSchema": { "type": "object", "additionalProperties": false, "properties": {} } }
