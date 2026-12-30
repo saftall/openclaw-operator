@@ -63,7 +63,7 @@ await run("GPT-Live refused", 18846, { talk: { realtime: talk("openai", "gpt-liv
   { name: "the WebSocket is refused with 429", refuse: 429, wait: true, want: refused(429) },
   { name: "the WebSocket is cut", drop: true, wait: true, want: unknown }]);
 await run("GPT Realtime refused", 18847, { talk: { realtime: talk("openai", "gpt-realtime-2.1", { apiKey: "proof-fake-realtime-key" }) } }, openai, [
-  { name: "the WebSocket is refused with 401", refuse: 401, wait: true, want: refused(401, "auth") },
-  { name: "the WebSocket is refused with 403", refuse: 403, wait: true, want: refused(403) },
-  { name: "the WebSocket is cut", drop: true, wait: true, want: unknown }]);
+  { name: "the WebSocket is refused with 401", refuse: 401, wait: true, want: refused(401) },
+  { name: "the WebSocket is refused with 403", refuse: 403, wait: true, want: refused(403, "auth") },
+  { name: "the WebSocket is cut", drop: true, wait: true, want: ["session failed (provider=openai, phase=connect, category=timeout)"] }]);
 console.log(`== private text or key in the Gateway logs and client messages: ${leaks} time(s); cases not as wanted: ${bad}`); process.exit(bad || leaks ? 1 : 0);
