@@ -2,37 +2,11 @@ name: proof-cua-039-nodes
 on:
   push:
     branches: ["evidence/openclaw-cua-039-nodes"]
-permissions: { contents: read }
+permissions: { contents: read, actions: read }
 env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1" }
 jobs:
-  package:
-    name: "npm package, ${{ matrix.which }}"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      matrix: { which: [main, branch] }
-    steps:
-      - uses: actions/cache@v4
-        id: built
-        with: { path: out, key: "pkg-${{ matrix.which == 'main' && 'd57a012975' || '80e1ce5795' }}" }
-      - uses: actions/checkout@v4
-        if: ${{ steps.built.outputs.cache-hit != 'true' }}
-        with: { repository: saftall/openclaw, ref: "${{ matrix.which == 'main' && 'd57a012975973062c43507caa587d140c8c215fd' || '80e1ce579569c2865370d40a4321045f72002968' }}", path: src, persist-credentials: false }
-      - uses: actions/setup-node@v4
-        with: { node-version: "24" }
-      - name: Build and pack
-        if: ${{ steps.built.outputs.cache-hit != 'true' }}
-        run: |
-          cd src; git log --oneline -1; npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error
-          pnpm install --frozen-lockfile 2>&1 | tail -3
-          NODE_OPTIONS=--max-old-space-size=12000 node scripts/package-openclaw-for-docker.mjs --allow-unreleased-changelog --output-dir "$GITHUB_WORKSPACE/out" --output-name openclaw.tgz 2>&1 | tail -15; test ${PIPESTATUS[0]} = 0
-        shell: bash {0}
-      - run: ls -l out && tar -xzOf out/openclaw.tgz package/package.json | grep cua-driver
-      - uses: actions/upload-artifact@v4
-        with: { name: "openclaw-${{ matrix.which }}", path: out/openclaw.tgz, retention-days: 7 }
   windows:
     name: "paired Windows node, ${{ matrix.os }}, ${{ matrix.which }}"
-    needs: package
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -44,14 +18,13 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
       - uses: actions/download-artifact@v4
-        with: { name: "openclaw-${{ matrix.which }}", path: pkg }
+        with: { name: "openclaw-${{ matrix.which }}", path: pkg, run-id: 52658361614, github-token: "${{ github.token }}" } # the npm packages of main and of the branch, built in that run
       - name: Install the package
         run: npm i -g --no-audit --no-fund --loglevel=error ./pkg/openclaw.tgz && echo "OC_ENTRY=$(node -p "require('path').join(require('child_process').execSync('npm root -g').toString().trim(),'openclaw','openclaw.mjs')")" >> "$GITHUB_ENV"
       - name: 401 screenshots
         run: node "$OC_ENTRY" --version && node proof/node-snap.mjs
   wayland:
     name: "paired node on GNOME Wayland, portal refusal and grant"
-    needs: package
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -60,10 +33,10 @@ jobs:
         with: { node-version: "24" }
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq gnome-shell xwayland dbus-x11 libglib2.0-bin xdg-desktop-portal xdg-desktop-portal-gnome gnome-calculator python3-pil >/dev/null
       - uses: actions/download-artifact@v4
-        with: { path: pkg }
+        with: { path: pkg, run-id: 52658361614, github-token: "${{ github.token }}" } # the npm packages of main and of the branch, built in that run
       - name: Install both packages
         run: |
           for w in main branch; do npm i --prefix "/tmp/oc-$w" --no-audit --no-fund --loglevel=error "./pkg/openclaw-$w/openclaw.tgz"; done
           echo "OC_MAIN=/tmp/oc-main/node_modules/openclaw/openclaw.mjs" >> "$GITHUB_ENV"; echo "OC_BRANCH=/tmp/oc-branch/node_modules/openclaw/openclaw.mjs" >> "$GITHUB_ENV"; echo "OC_ENTRY=/tmp/oc-branch/node_modules/openclaw/openclaw.mjs" >> "$GITHUB_ENV"
-      - name: Refused, updated, refused, granted
+      - name: As documented, then with the Wayland switch
         run: dbus-run-session -- bash proof/wayland-session.sh timeout 1200 node proof/node-wayland.mjs
