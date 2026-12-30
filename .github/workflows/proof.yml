@@ -3,7 +3,7 @@ on:
   push:
     branches: ["evidence/openclaw-210145"]
 permissions: { contents: read }
-env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1", NEW: "84c760caf51ef5b537b534e7ac48fa400ecb4ecb", FIXC: "84c760caf51ef5b537b534e7ac48fa400ecb4ecb", MAIN: "917594538f30f3c10ad2466343f4be4e8edc50cd" }
+env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1", NEW: "bb4ac111874b63dbaf1b9c8d9cc7e9e818d01f2c", FIXC: "bb4ac111874b63dbaf1b9c8d9cc7e9e818d01f2c", MAIN: "917594538f30f3c10ad2466343f4be4e8edc50cd" }
 jobs:
   checks:
     name: "checks, ${{ matrix.what }}"
@@ -14,7 +14,7 @@ jobs:
       matrix: { what: [format-lint-docs, relay-tests, openai-tests, types, types-of-tests, sdk-surface] }
     steps:
       - uses: actions/checkout@v4
-        with: { repository: saftall/openclaw, ref: "84c760caf51ef5b537b534e7ac48fa400ecb4ecb", path: src, fetch-depth: 0, filter: "blob:none", persist-credentials: false }
+        with: { repository: saftall/openclaw, ref: "bb4ac111874b63dbaf1b9c8d9cc7e9e818d01f2c", path: src, fetch-depth: 0, filter: "blob:none", persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
       - name: Install
@@ -91,10 +91,10 @@ jobs:
         with: { path: ev }
       - uses: actions/cache/restore@v4
         id: built
-        with: { path: src, key: "talk-${{ matrix.which == 'after' && '84c760caf5' || 'b91b1cae28' }}-after" }
+        with: { path: src, key: "talk-${{ matrix.which == 'after' && 'bb4ac11187' || 'b91b1cae28' }}-after" }
       - uses: actions/checkout@v4
         if: ${{ steps.built.outputs.cache-hit != 'true' }}
-        with: { repository: saftall/openclaw, ref: "${{ matrix.which == 'after' && '84c760caf51ef5b537b534e7ac48fa400ecb4ecb' || 'b91b1cae28beee0aed847c523937261762c079af' }}", path: src, persist-credentials: false }
+        with: { repository: saftall/openclaw, ref: "${{ matrix.which == 'after' && 'bb4ac111874b63dbaf1b9c8d9cc7e9e818d01f2c' || 'b91b1cae28beee0aed847c523937261762c079af' }}", path: src, persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
       - name: Build
@@ -106,7 +106,7 @@ jobs:
           NODE_OPTIONS=--max-old-space-size=12000 pnpm build:docker 2>&1 | tail -8; test ${PIPESTATUS[0]} = 0 && git rev-parse HEAD && node openclaw.mjs --version
       - uses: actions/cache/save@v4
         if: ${{ steps.built.outputs.cache-hit != 'true' }}
-        with: { path: src, key: "talk-${{ matrix.which == 'after' && '84c760caf5' || 'b91b1cae28' }}-after" }
+        with: { path: src, key: "talk-${{ matrix.which == 'after' && 'bb4ac11187' || 'b91b1cae28' }}-after" }
       - name: One warning per failure, with the right source
         env: { OC_ENTRY: "${{ github.workspace }}/src/openclaw.mjs" }
         run: cd ev && node proof/talk-once.mjs
