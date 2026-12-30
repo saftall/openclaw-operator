@@ -3,7 +3,7 @@
 set -uo pipefail
 R="$PWD"; EV="$1"; APP="$R/dist/OpenClaw.app"; W="$HOME/rig"; OUT="$HOME/out"; P=cuaproof; PORT=19555; RIG="$R/scripts/dev/computer-use-macos-live-rig.sh"
 TCC="/Library/Application Support/com.apple.TCC/TCC.db"; mkdir -p "$OUT"; say() { printf '\n=== %s\n' "$*"; }
-export OPENCLAW_NO_AUTO_UPDATE=1 DO_NOT_TRACK=1
+export OPENCLAW_NO_AUTO_UPDATE=1 DO_NOT_TRACK=1; ROUNDS="${ROUNDS:-3}"
 BID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
 say "The packaged app"; sw_vers; uname -m; csrutil status
 /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' -c 'Print :OpenClawGitCommit' "$APP/Contents/Info.plist"; echo "bundle id: $BID"
@@ -40,14 +40,19 @@ round() { # round <app run> <calls> <file> ; on a failure: what is on the screen
   if [ $r != 0 ]; then screencapture -x "$OUT/hang-$3.png"; for N in cua-driver replayd; do for I in $(pgrep "$N"); do sudo sample "$I" 3 -file "$OUT/sample-$3-$N-$I.txt" > /dev/null 2>&1; done; done; ls "$OUT" | grep "sample-$3" ; fi
   stopapp; return $r; }
 T0="$(date '+%Y-%m-%d %H:%M:%S')"; U=0; B=0
-say "3. The app with its own permissions, while nobody answers the prompt macOS shows on top of them: 3 rounds"
-for K in 1 2 3; do round "u$K" 60 "unanswered-$K" || U=$((U+1)); done; screencapture -x "$OUT/desktop-2.png"
-say "4. Allow is pressed in that prompt after the first screenshot: 3 rounds"
+say "3. The app with its own permissions, while nobody answers the prompt macOS shows on top of them: $ROUNDS round(s)"
+for K in $(seq 1 "$ROUNDS"); do round "u$K" 60 "unanswered-$K" || U=$((U+1)); done; screencapture -x "$OUT/desktop-2.png"
+say "4. Allow is pressed in that prompt after the first screenshot: $ROUNDS round(s)"
 allow > "$OUT/allow-0.txt" none before 2>&1; cat "$OUT/allow-0.txt"; export -f allow; export EV OUT
-for K in 1 2 3; do AFTER_FIRST="allow none round$K" round "a$K" 60 "allowed-$K" || B=$((B+1)); done
+for K in $(seq 1 "$ROUNDS"); do AFTER_FIRST="allow none round$K" round "a$K" 60 "allowed-$K" || B=$((B+1)); done
 say "Who asked macOS for the permission"; sudo log show --start "$T0" --style compact --predicate 'subsystem == "com.apple.TCC"' 2>/dev/null | grep -E "kTCCServiceScreenCapture|kTCCServiceAccessibility|AttributionChain" | grep -iE "openclaw|cua" | sed -E 's/^.{0,60}tccd/tccd/' | cut -c1-420 | sort | uniq -c | sort -rn | head -12
 say "5. Upstream's own live proof with a TextEdit window in the background"; printf 'BEFORE' > /tmp/cua-target.txt; open -a TextEdit /tmp/cua-target.txt; sleep 6; openapp proof; sleep 15; approve 24; open -a TextEdit; sleep 2; open -a Calculator; sleep 4
-"$RIG" proof "$W" cua cua-target "typed through the bundled CUA driver" > "$OUT/proof.json" 2> "$OUT/proof.err"; C=$?; node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(JSON.stringify({provider:j.provider,screenshot:String(j.screenshot).slice(0,200),target:{app:j.target.appName,title:j.target.title},frontmost:j.frontmost,values:j.values,assertions:j.assertions},null,1))}catch(e){console.log("no result:",e.message)}' "$OUT/proof.json"; tail -c 900 "$OUT/proof.err"
+echo "-- what macOS $(sw_vers -productVersion) prints for the front application"; ASN="$(lsappinfo front)"; echo "front: $ASN"; for K in name LSDisplayName displayname; do echo "[info -only $K]"; lsappinfo info -only "$K" "$ASN"; done
+echo "-- the proof script as it is"; "$RIG" proof "$W" cua cua-target "typed through the bundled CUA driver" > "$OUT/proof-asis.json" 2> "$OUT/proof-asis.err"; echo "exit $?"; grep -m1 -E "Error" "$OUT/proof-asis.err" | cut -c1-200
+stopapp; printf 'BEFORE' > /tmp/cua-target.txt; pkill -x TextEdit; sleep 2; open -a TextEdit /tmp/cua-target.txt; sleep 4; openapp proof2; sleep 15; approve 24; open -a Calculator; sleep 4
+echo "-- the same script, reading both ways macOS prints the name"
+perl -0pi -e 's{(/"LSDisplayName"="\(\[\^"\]\*\)"/u\.exec\(stdout\)\?\.\[1\]);}{$1 ?? /^"([^"]*)" ASN:/u.exec(stdout.trim())?.[1];}' scripts/dev/computer-use-macos-live-proof.ts; git diff -U0 -- scripts/dev/computer-use-macos-live-proof.ts | tail -3
+"$RIG" proof "$W" cua cua-target "typed through the bundled CUA driver" > "$OUT/proof.json" 2> "$OUT/proof.err"; C=$?; node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(JSON.stringify({provider:j.provider,screenshot:String(j.screenshot).slice(0,200),target:{app:j.target.appName,title:j.target.title},frontmost:j.frontmost,values:j.values,results:j.results,assertions:j.assertions},null,1))}catch(e){console.log("no result:",e.message)}' "$OUT/proof.json"; tail -c 900 "$OUT/proof.err"
 screencapture -x "$OUT/desktop-3.png"; cp "$W"/window-* "$OUT"/ 2>/dev/null; stopapp; pkill -f "gateway run"
 grep -iE "cua|computer" "$OUT/gateway.log" | cut -c1-240 | tail -15
-echo; echo "== driver $("$DRV" --version): without permissions exit $A (wanted: not 0); rounds with a failure while the prompt is unanswered: $U of 3; rounds with a failure after Allow: $B of 3; upstream's live proof: exit $C"; [ $A != 0 ] && [ $U = 0 ] && [ $B = 0 ] && [ $C = 0 ]
+echo; echo "== driver $("$DRV" --version): without permissions exit $A (wanted: not 0); rounds with a failure while the prompt is unanswered: $U of $ROUNDS; rounds with a failure after Allow: $B of $ROUNDS; upstream's live proof: exit $C"; [ $A != 0 ] && [ $U = 0 ] && [ $B = 0 ] && [ $C = 0 ]
