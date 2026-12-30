@@ -9,7 +9,8 @@ async function run(name, port, extra, env, cases) {
   for (current of cases) {
     const mark = gw.text().length, seen = [];
     const c = await connect(port, { scopes: ["operator.read", "operator.talk"], onEvent: (f) => { if (f.event === "talk.event" && f.payload.type === "error") seen.push(f.payload.message); } });
-    const r = await c.request("talk.session.create", { mode: "realtime", transport: "gateway-relay", brain: "agent-consult" }); await sleep(current.wait ?? 3000); c.close();
+    const r = await c.request("talk.session.create", { mode: "realtime", transport: "gateway-relay", brain: "agent-consult" }); if (current.speak) for (let i = 0; i < 60 && !/talk relay: realtime \w+ failed/.test(gw.text().slice(mark)); i++) await sleep(1000);
+    await sleep(3000); c.close();
     const lines = gw.text().slice(mark).split("\n").filter((l) => /talk relay: realtime \w+ failed/.test(l)).map((l) => l.replace(/^.*?talk relay: realtime /, ""));
     const ok = JSON.stringify(lines) === JSON.stringify(current.want); if (!ok) bad++;
     console.log(`--- ${name}: ${current.name}\n  client: ${r.ok ? `session created, ${seen.length} error event(s)` : `create refused: ${r.error.message}`}${seen.length ? ` "${[...new Set(seen)].join('", "')}"` : ""}\n  Gateway warnings: ${lines.length}${lines.map((l) => `\n    ${l}`).join("")}\n  as wanted: ${ok}`); if (current.show || !ok) console.log(gw.text().slice(mark).split("\n").map((l) => "    | " + l.slice(0, 220)).join("\n"));
@@ -31,7 +32,7 @@ const https = createServer({ cert: readFileSync("/tmp/c.pem"), key: readFileSync
 live.on("connection", (s) => { let begun = false; s.on("message", (raw) => { const e = JSON.parse(String(raw)); if (e.type === "session.close") { s.send(JSON.stringify({ type: "session.closed", reason: "close_requested" })); return s.close(1000); } if (begun) return; begun = true;
   const fail = () => s.send(JSON.stringify(fixtureError(...current.error))); if (current.before) return fail();
   s.send(JSON.stringify({ type: "session.started", session: { id: "sess_fixture", expires_at: Math.floor(Date.now() / 1000) + 1800 } })); if (!current.speak) return setTimeout(fail, 600);
-  current.speak.forEach((text, i) => setTimeout(() => { s.send(JSON.stringify({ type: "session.input_transcript.delta", delta: text })); s.send(JSON.stringify({ type: "session.delegation.created", delegation: { id: `delegation_${i}`, type: "delegation", target: "client" }, offset_ms: i * 8000 })); }, 600 + i * 8000)); }); });
+  current.speak.forEach((text, i) => setTimeout(() => { s.send(JSON.stringify({ type: "session.input_transcript.delta", delta: text, start_ms: i * 15000, end_ms: i * 15000 + 900 })); s.send(JSON.stringify({ type: "session.delegation.created", delegation: { id: `delegation_${i}`, type: "delegation", target: "client" }, offset_ms: i * 15000 + 1000 })); }, 600 + i * 15000)); }); });
 await new Promise((r) => https.listen(8443, "127.0.0.1", r));
 const gptLive = (phase, category, rest) => [`provider failed (provider=openai, phase=${phase}, category=${category}, ${rest})`];
 await run("GPT-Live", 18843, { talk: { realtime: talk("openai", "gpt-live-1", { apiKey: "proof-fake-realtime-key" }) } }, { NODE_EXTRA_CA_CERTS: "/tmp/c.pem", NODE_OPTIONS: `--import=${here}/redirect-openai.mjs`, FIXTURE_PORT: "8443" }, [
@@ -40,5 +41,5 @@ await run("GPT-Live", 18843, { talk: { realtime: talk("openai", "gpt-live-1", { 
   { name: "private name in type and code on a running session", error: [PRIVATE, PRIVATE], want: gptLive("stream", "unclassified", "type=unrecognized, code=unrecognized") }]);
 // 4. GPT-Live again, now the provider reports nothing: the agent runs on a command line backend and cannot be steered when the person speaks a second time.
 await run("GPT-Live, command line agent", 18844, { agents: { defaults: { model: "proof-cli/proof-model" } }, plugins: { load: { paths: [`${here}/cli-plugin`] }, entries: { "proof-cli": { enabled: true } } }, talk: { realtime: talk("openai", "gpt-live-1", { apiKey: "proof-fake-realtime-key" }) } }, { NODE_EXTRA_CA_CERTS: "/tmp/c.pem", NODE_OPTIONS: `--import=${here}/redirect-openai.mjs`, FIXTURE_PORT: "8443" }, [
-  { name: "OpenClaw cannot steer its own run", speak: ["Check the build. ", "Also check the tests. "], wait: 14000, want: ["bridge failed (provider=openai, phase=stream, category=unclassified)"], show: true }]);
+  { name: "OpenClaw cannot steer its own run", speak: ["Check the build. ", "Also check the tests. "], want: ["bridge failed (provider=openai, phase=stream, category=unclassified)"], show: true }]);
 console.log(`== private text or key in the Gateway logs and client messages: ${leaks} time(s); cases not as wanted: ${bad}`); process.exit(bad || leaks ? 1 : 0);

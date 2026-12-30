@@ -42,7 +42,7 @@ jobs:
         working-directory: src
         run: |
           f="$(git ls-files 'src/gateway/talk/relay/*.test.ts')"; echo "files: $(echo "$f" | wc -l)"
-          pnpm test $f 2>&1 | tail -40; exit ${PIPESTATUS[0]}
+          pnpm test $f > /tmp/o 2>&1; r=$?; grep -E "✓ .*relay|Test Files|  Tests |FAIL" /tmp/o; echo "exit $r"; [ $r = 0 ] || tail -60 /tmp/o; exit $r
         shell: bash {0}
       - name: The new relay tests without the fix (must fail)
         if: matrix.what == 'relay-tests'
