@@ -1,7 +1,7 @@
 // openclaw#210145: which warning the Gateway writes for one realtime failure, and how often. Real Gateway, real talk.session.create, local stand-ins.
 import { createRequire } from "node:module"; import { createServer } from "node:https"; import { mkdirSync, readFileSync, writeFileSync } from "node:fs"; import { execFileSync } from "node:child_process"; import { dirname } from "node:path"; import { fileURLToPath } from "node:url";
 import { gateway, connect, sleep, OC, TOKEN } from "./lib.mjs";
-const { WebSocketServer } = createRequire(OC)("ws"); const here = dirname(fileURLToPath(import.meta.url)); const PRIVATE = "fixture-private-route"; let current, bad = 0, leaks = 0;
+const { WebSocketServer } = createRequire(OC)("ws"); const here = dirname(fileURLToPath(import.meta.url)); const PRIVATE = "fixture-private-route"; let current, bad = 0, leaks = 0; const seenHttp = [];
 const fixtureError = (type, code) => ({ type: "error", event_id: "event_fixture", error: { ...(type ? { type } : {}), ...(code ? { code } : {}), message: `${PRIVATE}: fixture transcript text` } });
 const talk = (provider, model, config) => ({ mode: "realtime", transport: "gateway-relay", brain: "agent-consult", provider, model, providers: { [provider]: config } });
 async function run(name, port, extra, env, cases) {
@@ -28,8 +28,7 @@ await run("third-party plugin", 18842, { plugins: { load: { paths: [`${here}/voi
   { name: "createBridge throws", want: ["provider failed (provider=proof-voice, phase=connect, category=unclassified, type=invalid_request_error, code=unrecognized)"] }]);
 // 3. GPT-Live. Its address is fixed, so a preload in the Gateway process sends TLS for api.openai.com to this stand-in.
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "/tmp/k.pem", "-out", "/tmp/c.pem", "-days", "2", "-subj", "/CN=api.openai.com", "-addext", "subjectAltName=DNS:api.openai.com,DNS:chatgpt.com"], { stdio: "ignore" });
-const https = createServer({ cert: readFileSync("/tmp/c.pem"), key: readFileSync("/tmp/k.pem") }); const seenHttp = [];
-const live = new WebSocketServer({ server: https, verifyClient: ({ req }, done) => { const path = req.url.split("?")[0]; if (current.drop) { seenHttp.push(`${req.headers.host}${path} connection cut`); return req.socket.destroy(); } if (current.refuse) { seenHttp.push(`${req.headers.host}${path} upgrade refused ${current.refuse}`); return done(false, current.refuse, "Refused"); } done(true); } });
+const https = createServer({ cert: readFileSync("/tmp/c.pem"), key: readFileSync("/tmp/k.pem") }); const live = new WebSocketServer({ server: https, verifyClient: ({ req }, done) => { const path = req.url.split("?")[0]; if (current.drop) { seenHttp.push(`${req.headers.host}${path} connection cut`); return req.socket.destroy(); } if (current.refuse) { seenHttp.push(`${req.headers.host}${path} upgrade refused ${current.refuse}`); return done(false, current.refuse, "Refused"); } done(true); } });
 https.on("request", (req, res) => { req.resume(); const status = current.http ?? 201; seenHttp.push(`${req.headers.host}${req.url.split("?")[0]} ${req.method} answered ${status}`);
   if (status !== 201) return res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: `${PRIVATE}: fixture transcript text`, code: PRIVATE } }));
   res.writeHead(201, { "content-type": "application/sdp", location: "/v1/live/rtc_fixture" }).end("v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"); });
