@@ -1,0 +1,1 @@
+{ "id": "proof-cli", "name": "Proof CLI", "description": "A local command line agent that takes a minute to answer", "cliBackends": ["proof-cli"], "configSchema": { "type": "object", "additionalProperties": false } }
