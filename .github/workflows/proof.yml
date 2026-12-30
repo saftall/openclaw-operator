@@ -1,115 +1,28 @@
-name: proof-cua-039
+name: proof-cua-039-deps
 on:
   push:
-    branches: ["evidence/openclaw-cua-039"]
+    branches: ["evidence/openclaw-cua-039-deps"]
 permissions: { contents: read }
-env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1", FIX: "80e1ce579569c2865370d40a4321045f72002968", BASE: "d57a012975973062c43507caa587d140c8c215fd" }
+env: { DO_NOT_TRACK: "1", FIX: "80e1ce579569c2865370d40a4321045f72002968", BASE: "d57a012975973062c43507caa587d140c8c215fd" }
 jobs:
-  checks:
-    name: "checks, ${{ matrix.part }}"
+  deps:
+    name: "dependency checks, ${{ matrix.on }}"
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix: { part: [lockfile, tests, types] }
-    steps:
-      - uses: actions/checkout@v4
-        with: { repository: saftall/openclaw, ref: "80e1ce579569c2865370d40a4321045f72002968", path: src, fetch-depth: 2, persist-credentials: false }
-      - uses: actions/setup-node@v4
-        with: { node-version: "24" }
-      - name: Install with the frozen lockfile
-        working-directory: src
-        run: |
-          npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error
-          pnpm install --frozen-lockfile 2>&1 | tail -4; test ${PIPESTATUS[0]} = 0
-      - name: Lockfile and dependency rules
-        if: matrix.part == 'lockfile'
-        working-directory: src
-        run: |
-          pnpm install --lockfile-only 2>&1 | tail -3; a=${PIPESTATUS[0]}; git diff --stat; git diff --quiet; b=$?
-          echo "pnpm would change the lockfile: $([ $b = 0 ] && echo no || echo YES)"
-          for s in deps:pins:check deps:patches:check deps:root-ownership:check deps:ownership-surface:check deps:npm-lock:check:changed; do pnpm $s > /tmp/o 2>&1; r=$?; echo "$s exit $r"; [ $r = 0 ] || { tail -15 /tmp/o; b=1; }; done
-          npx --no-install oxfmt --check package.json extensions/cua-computer/package.json || b=1
-          exit $((a+b))
-        shell: bash {0}
-      - name: Tests
-        if: matrix.part == 'tests'
-        working-directory: src
-        run: |
-          pnpm test extensions/cua-computer 2>&1 | tail -25; a=${PIPESTATUS[0]}
-          pnpm test test/scripts/package-mac-app.test.ts 2>&1 | tail -25; b=${PIPESTATUS[0]}; echo "exit cua-computer $a, package-mac-app $b"; exit $((a+b))
-        shell: bash {0}
-      - name: Types
-        if: matrix.part == 'types'
-        working-directory: src
-        run: export NODE_OPTIONS=--max-old-space-size=12000; pnpm tsgo:extensions 2>&1 | tail -20; a=${PIPESTATUS[0]}; pnpm tsgo:extensions:test 2>&1 | tail -20; b=${PIPESTATUS[0]}; echo "types $a, types of tests $b"; exit $((a+b))
-        shell: bash {0}
-  platforms:
-    name: "native files and handles, ${{ matrix.os }}"
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm] }
-    defaults: { run: { shell: bash } }
-    steps:
-      - uses: actions/checkout@v4
-        with: { path: ev }
-      - uses: actions/checkout@v4
-        with: { repository: saftall/openclaw, ref: "80e1ce579569c2865370d40a4321045f72002968", path: src, persist-credentials: false }
-      - uses: actions/setup-node@v4
-        with: { node-version: "24" }
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xauth dbus-x11 openbox at-spi2-core x11-apps >/dev/null
-      - name: Handles per call, old and new driver
-        run: |
-          for v in 0.37.0 0.39.0; do mkdir -p drv-$v; cp ev/proof/handles.mjs drv-$v/; (cd drv-$v && npm init -y >/dev/null && npm i --no-audit --no-fund --loglevel=error "@trycua/cua-driver@$v"); done
-          r=0; for v in 0.37.0 0.39.0; do cd drv-$v
-            if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a --server-args="-screen 0 1280x800x24" dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & xclock >/dev/null 2>&1 & sleep 2; timeout 600 node --expose-gc handles.mjs' || r=1
-            else timeout 600 node --expose-gc handles.mjs || r=1; fi; cd ..; done; exit $r
-      - name: Install the branch
-        if: always()
-        working-directory: src
-        run: |
-          npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error
-          pnpm install --frozen-lockfile --ignore-scripts 2>&1 | tail -4; test ${PIPESTATUS[0]} = 0
-      - name: Native file check of the plugin
-        if: always()
-        working-directory: src
-        run: |
-          printf 'import { verifyInstalledCuaDriverArtifacts } from "./src/driver-artifacts.js";\nconst r = verifyInstalledCuaDriverArtifacts();\nconsole.log("file check", process.platform, process.arch, JSON.stringify(r));\nprocess.exit(r.ok ? 0 : 1);\n' > extensions/cua-computer/zz-verify.ts
-          node --import ./scripts/tsx.mjs extensions/cua-computer/zz-verify.ts
-  macos:
-    name: "macOS app packaging takes the pinned driver"
-    runs-on: macos-15
     timeout-minutes: 20
+    strategy: { fail-fast: false, matrix: { on: ["main", "this branch"] } }
     steps:
-      - uses: actions/checkout@v4
-        with: { repository: saftall/openclaw, ref: "80e1ce579569c2865370d40a4321045f72002968", path: src, persist-credentials: false }
-      - run: cd src && bash scripts/stage-cua-driver-macos.sh /tmp/staged/cua-driver && lipo -archs /tmp/staged/cua-driver && /tmp/staged/cua-driver --version && codesign -dv /tmp/staged/cua-driver 2>&1 | head -6
-  node-host:
-    name: "real node host, ${{ matrix.os }}, ${{ matrix.which }}"
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm], which: ["main", "this branch"] }
-    steps:
-      - uses: actions/checkout@v4
-        with: { path: ev }
       - uses: actions/checkout@v4
         with: { repository: saftall/openclaw, ref: "80e1ce579569c2865370d40a4321045f72002968", path: src, fetch-depth: 2, persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xauth dbus-x11 openbox at-spi2-core x11-apps >/dev/null
-      - name: Build
+      - name: Checks
         working-directory: src
-        run: |
-          [ "${{ matrix.which }}" = main ] && git checkout -q $BASE; git log --oneline -1
-          npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error
-          pnpm install --frozen-lockfile 2>&1 | tail -3
-          NODE_OPTIONS=--max-old-space-size=12000 pnpm build:docker 2>&1 | tail -5; test ${PIPESTATUS[0]} = 0 && node openclaw.mjs --version; ls dist/extensions/cua-computer | head
         shell: bash {0}
-      - name: Count
-        env: { OC_ENTRY: "${{ github.workspace }}/src/openclaw.mjs" }
-        run: cd ev && xvfb-run -a --server-args="-screen 0 1280x800x24" dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & xclock >/dev/null 2>&1 & sleep 2; timeout 1100 node proof/node-host.mjs'
+        run: |
+          git update-ref refs/remotes/origin/main $BASE; [ "${{ matrix.on }}" = main ] && git checkout -q $BASE; git log --oneline -1
+          npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error
+          pnpm install --frozen-lockfile 2>&1 | tail -2; bad=0
+          pnpm deps:npm-lock:check:changed > /tmp/n 2>&1; n=$?; tail -12 /tmp/n; echo "npm-lock exit $n"
+          pnpm deps:ownership-surface:check > /tmp/s 2>&1; s=$?; grep -c "is missing from" /tmp/s; grep -c cua /tmp/s; echo "ownership-surface exit $s"
+          pnpm deadcode:knip > /tmp/k 2>&1; k=$?; tail -8 /tmp/k; echo "knip exit $k"
+          exit $n
