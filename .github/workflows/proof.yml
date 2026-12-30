@@ -29,7 +29,7 @@ jobs:
           f="$(git diff --name-only $MAIN $NEW)"; echo "$f"
           npx --no-install oxfmt --check $f; a=$?
           node scripts/run-oxlint.mjs --tsconfig extensions/tsconfig.json $(echo "$f" | grep '^extensions/.*\.ts$'); b=$?
-          node scripts/run-oxlint.mjs --tsconfig tsconfig.core.json $(echo "$f" | grep '^src/.*\.ts$'); c=$?
+          node scripts/run-oxlint.mjs --tsconfig config/tsconfig/oxlint.core.json $(echo "$f" | grep '^src/.*\.ts$'); c=$?
           pnpm format:docs:check 2>&1 | tail -5; d=${PIPESTATUS[0]}
           pnpm docs:budget 2>&1 | tail -5; e=${PIPESTATUS[0]}
           pnpm docs:check-mdx 2>&1 | tail -5; g=${PIPESTATUS[0]}
