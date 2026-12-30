@@ -1,46 +1,51 @@
-name: proof-cua-039-mac-app
+name: proof-mac-live-proof
 on:
   push:
-    branches: ["evidence/openclaw-cua-039-mac-app"]
+    branches: ["evidence/openclaw-mac-live-proof"]
 permissions: { contents: read }
+env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1" }
 jobs:
-  app:
-    name: "packaged OpenClaw.app, driver ${{ matrix.driver }}, ${{ matrix.os }}, machine ${{ matrix.n }}"
+  front:
+    name: "front app, ${{ matrix.os }}"
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { os: xcode-27, driver: "0.39.0", ref: "db9fcc5bce3c07d0951732d731dc6ca15b149642", key: "macapp-xcode-27-db9fcc5bce", n: 1 }
-          - { os: xcode-27, driver: "0.37.0", ref: "d57a012975973062c43507caa587d140c8c215fd", key: "macapp-xcode-27-d57a012975", n: 1 }
-          - { os: macos-26, driver: "0.39.0", ref: "db9fcc5bce3c07d0951732d731dc6ca15b149642", key: "macapp-macos-26-db9fcc5bce", n: 1 }
+      matrix: { os: [macos-15, macos-26, xcode-27] }
     steps:
       - uses: actions/checkout@v4
         with: { path: ev }
-      - uses: actions/cache/restore@v4
-        id: built
-        with: { path: src, key: "${{ matrix.key }}" }
       - uses: actions/checkout@v4
-        if: ${{ steps.built.outputs.cache-hit != 'true' }}
-        with: { repository: saftall/openclaw, ref: "${{ matrix.ref }}", path: src, fetch-depth: 0, filter: "blob:none", persist-credentials: false }
+        with: { repository: saftall/openclaw, ref: "67b2869d2cff57e1f9eeb0017c7c9e750c719a9a", path: src, fetch-depth: 2, filter: "blob:none", sparse-checkout: "scripts/dev", persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
-      - name: Tools
-        working-directory: src
-        run: sw_vers; ls -d /Applications/Xcode*.app; npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error; source scripts/lib/swift-toolchain.sh; select_xcode_toolchain && require_swift_toolchain
-      - name: Package the app the way the repository does, with a local signature
-        if: ${{ steps.built.outputs.cache-hit != 'true' }}
-        working-directory: src
-        run: ALLOW_ADHOC_SIGNING=1 OPENCLAW_SKIP_MLX_TTS=1 BUILD_ARCHS=arm64 bash scripts/package-mac-app.sh > /tmp/package.log 2>&1; r=$?; tail -30 /tmp/package.log | cut -c1-300; [ $r = 0 ] || grep -nE "error:|ERROR" /tmp/package.log | head -30; exit $r
+      - name: Read the front app with main and with this change
+        run: |
+          sw_vers; cd src; git show HEAD~1:scripts/dev/computer-use-macos-live-proof.ts > /tmp/main.ts; git diff --stat HEAD~1
+          open -a Calculator; sleep 8; echo "-- lsappinfo info -only name"; lsappinfo info -only name "$(lsappinfo front)"; echo "--"
+          node ../ev/proof/front-name.mjs "main" /tmp/main.ts Calculator; a=$?
+          node ../ev/proof/front-name.mjs "this change" scripts/dev/computer-use-macos-live-proof.ts Calculator; b=$?
+          echo "== macOS $(sw_vers -productVersion): main exit $a, this change exit $b"; exit $b
         shell: bash {0}
-      - uses: actions/cache/save@v4
-        if: ${{ steps.built.outputs.cache-hit != 'true' && matrix.os == 'xcode-27' }}
-        with: { path: src, key: "${{ matrix.key }}" }
-      - name: Screenshots through the app
+  checks:
+    name: "${{ matrix.part.name }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - { name: "format and lint", run: "npx --no-install oxfmt --check scripts/dev/computer-use-macos-live-proof.ts && node scripts/run-oxlint.mjs --tsconfig config/tsconfig/oxlint.scripts.json scripts" }
+          - { name: "types", run: "pnpm tsgo:scripts" }
+          - { name: "rig test", run: "pnpm test test/scripts/computer-use-live-rig.test.ts --maxWorkers=1" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: saftall/openclaw, ref: "67b2869d2cff57e1f9eeb0017c7c9e750c719a9a", path: src, fetch-depth: 2, persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "24" }
+      - name: Install
         working-directory: src
-        env: { ROUNDS: "1" }
-        run: bash ../ev/proof/mac-app.sh "$GITHUB_WORKSPACE/ev"
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with: { name: "mac-app-${{ matrix.os }}-${{ matrix.driver }}-${{ matrix.n }}", path: "~/out", retention-days: 30, if-no-files-found: ignore }
+        run: npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error; pnpm install --frozen-lockfile 2>&1 | tail -3; test ${PIPESTATUS[0]} = 0
+      - name: ${{ matrix.part.name }}
+        working-directory: src
+        run: export NODE_OPTIONS=--max-old-space-size=12000; ${{ matrix.part.run }}
