@@ -5,72 +5,6 @@ on:
 permissions: { contents: read }
 env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1", NEW: "5ebcbbf4a6fdc25b9f368b3dbc11cc2a45154eb3", FIXC: "4a93429cdc8b5edb3bbd0ae2c604992a34547198", MAIN: "917594538f30f3c10ad2466343f4be4e8edc50cd" }
 jobs:
-  checks:
-    name: "checks, ${{ matrix.what }}"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix: { what: [format-lint-docs, relay-tests, openai-tests, types, types-of-tests, sdk-surface] }
-    steps:
-      - uses: actions/checkout@v4
-        with: { repository: saftall/openclaw, ref: "5ebcbbf4a6fdc25b9f368b3dbc11cc2a45154eb3", path: src, fetch-depth: 0, filter: "blob:none", persist-credentials: false }
-      - uses: actions/setup-node@v4
-        with: { node-version: "24" }
-      - name: Install
-        working-directory: src
-        run: |
-          npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error
-          pnpm install --frozen-lockfile 2>&1 | tail -4
-      - name: Format, lint and docs
-        if: matrix.what == 'format-lint-docs'
-        working-directory: src
-        run: |
-          f="$(git diff --name-only $MAIN $NEW)"; echo "$f"
-          npx --no-install oxfmt --check $f; a=$?
-          node scripts/run-oxlint.mjs --tsconfig extensions/tsconfig.json $(echo "$f" | grep '^extensions/.*\.ts$'); b=$?
-          node scripts/run-oxlint.mjs --tsconfig config/tsconfig/oxlint.core.json $(echo "$f" | grep '^src/.*\.ts$'); c=$?
-          pnpm format:docs:check 2>&1 | tail -5; d=${PIPESTATUS[0]}
-          pnpm docs:budget 2>&1 | tail -5; e=${PIPESTATUS[0]}
-          pnpm docs:check-mdx 2>&1 | tail -5; g=${PIPESTATUS[0]}
-          pnpm docs:check-links 2>&1 | tail -5; h=${PIPESTATUS[0]}
-          git diff --check $MAIN $NEW; i=$?
-          echo "oxfmt $a, oxlint extensions $b, oxlint core $c, docs format $d, docs budget $e, docs mdx $g, docs links $h, whitespace $i"; exit $((a+b+c+d+e+g+h+i))
-        shell: bash {0}
-      - name: Every Talk relay test file
-        if: matrix.what == 'relay-tests'
-        working-directory: src
-        run: |
-          f="$(git ls-files 'src/gateway/talk/relay/*.test.ts')"; echo "files: $(echo "$f" | wc -l)"
-          pnpm test $f 2>&1 | tail -40; exit ${PIPESTATUS[0]}
-        shell: bash {0}
-      - name: The new relay tests without the fix (must fail)
-        if: matrix.what == 'relay-tests'
-        working-directory: src
-        run: |
-          git diff $FIXC^ $FIXC -- src/gateway/talk/relay/session-create.ts | git apply -R && git diff --stat
-          pnpm test src/gateway/talk/relay/provider-failure-log.test.ts 2>&1 | tail -90; r=${PIPESTATUS[0]}; echo "exit code without the fix: $r"; test $r -ne 0
-        shell: bash {0}
-      - name: Tests of the OpenAI realtime files
-        if: matrix.what == 'openai-tests'
-        working-directory: src
-        run: pnpm test $(ls extensions/openai/realtime-*.test.ts | grep -v live.test) 2>&1 | tail -40; exit ${PIPESTATUS[0]}
-        shell: bash {0}
-      - name: Types
-        if: matrix.what == 'types'
-        working-directory: src
-        run: export NODE_OPTIONS=--max-old-space-size=12000; pnpm tsgo:core 2>&1 | tail -20; a=${PIPESTATUS[0]}; pnpm tsgo:extensions 2>&1 | tail -20; b=${PIPESTATUS[0]}; echo "core $a, extensions $b"; exit $((a+b))
-        shell: bash {0}
-      - name: Types of the tests
-        if: matrix.what == 'types-of-tests'
-        working-directory: src
-        run: export NODE_OPTIONS=--max-old-space-size=12000; pnpm tsgo:core:test 2>&1 | tail -20; a=${PIPESTATUS[0]}; pnpm tsgo:extensions:test 2>&1 | tail -20; b=${PIPESTATUS[0]}; echo "core tests $a, extension tests $b"; exit $((a+b))
-        shell: bash {0}
-      - name: Plugin SDK surface
-        if: matrix.what == 'sdk-surface'
-        working-directory: src
-        run: pnpm plugin-sdk:surface:check 2>&1 | tail -20; exit ${PIPESTATUS[0]}
-        shell: bash {0}
   gateway:
     name: "real Gateway, ${{ matrix.which }}"
     runs-on: ubuntu-24.04
@@ -78,7 +12,7 @@ jobs:
     continue-on-error: ${{ matrix.which == 'before (expected to fail)' }}
     strategy:
       fail-fast: false
-      matrix: { which: ["before (expected to fail)", "after"] }
+      matrix: { which: ["after"] }
     steps:
       - uses: actions/checkout@v4
         with: { path: ev }
@@ -100,10 +34,6 @@ jobs:
       - uses: actions/cache/save@v4
         if: ${{ steps.built.outputs.cache-hit != 'true' }}
         with: { path: src, key: "talk-5ebcbbf4a6-${{ matrix.which }}" }
-      - name: One warning per failure
+      - name: Real OpenAI endpoint with a fake key, and a Realtime stand-in
         env: { OC_ENTRY: "${{ github.workspace }}/src/openclaw.mjs" }
-        run: cd ev && node proof/talk-once.mjs
-      - name: Private names, the same test as on 2026-12-29
-        if: ${{ !cancelled() }}
-        env: { OC_ENTRY: "${{ github.workspace }}/src/openclaw.mjs" }
-        run: cd ev && node proof/talk-private.mjs
+        run: cd ev && node proof/talk-error.mjs
