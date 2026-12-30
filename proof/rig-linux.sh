@@ -7,7 +7,7 @@ export XDG_SESSION_TYPE=x11 NO_AT_BRIDGE=0
 openbox >/tmp/openbox.log 2>&1 &
 s=$(mktemp -d /tmp/openclaw-cu-live.XXXXXX)
 echo "$(git log --oneline -1); driver $(node -p "require('./extensions/cua-computer/node_modules/@trycua/cua-driver/package.json').version" 2>/dev/null)"
-"$rig" prepare-linux cu-linux-live-proof 29431 "$s" | head -1 || exit 1
+"$rig" prepare-linux cu-linux-live-proof 29431 "$s" >/tmp/rig-prepare.log 2>&1 || { cat /tmp/rig-prepare.log; exit 1; }; sed -n 1p /tmp/rig-prepare.log
 "$rig" gateway "$s" >/tmp/rig-gateway.log 2>&1 & gw=$!
 for i in $(seq 240); do curl -fs -m 1 http://127.0.0.1:29431/healthz >/dev/null && break; kill -0 $gw 2>/dev/null || { echo "gateway stopped"; tail -30 /tmp/rig-gateway.log; exit 1; }; sleep 1; done; echo "gateway up after ${i}s"
 "$rig" node "$s" >/tmp/rig-node.log 2>&1 & nd=$!
