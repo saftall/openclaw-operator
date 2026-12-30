@@ -42,4 +42,8 @@ jobs:
       - name: Window actions
         if: ${{ !cancelled() }}
         env: { OC_ENTRY: "${{ github.workspace }}/src/openclaw.mjs", XDG_SESSION_TYPE: x11 }
-        run: cd ev && xvfb-run -a --server-args="-screen 0 1280x800x24" dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & sleep 1; timeout 300 node proof/node-window.mjs'
+        run: |
+          cd ev; bad=0
+          for ROUND in 1 2 3; do export ROUND; echo "=== round $ROUND"; xvfb-run -a --server-args="-screen 0 1280x800x24" dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & sleep 1; timeout 300 node proof/node-window.mjs' || bad=$((bad+1)); done
+          echo "rounds not as expected: $bad"; exit $bad
+        shell: bash {0}

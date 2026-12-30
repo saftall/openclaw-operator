@@ -14,9 +14,9 @@ if (j.dependencies["@trycua/cua-driver"] !== version) { // same edit a version b
   writeFileSync(manifest, JSON.stringify(j, null, 2)); // the build also inlines this manifest in dist/driver-artifacts-*.mjs
   for (const f of readdirSync(join(pkgRoot, "dist")).filter((x) => /^driver-artifacts-.*\.mjs$/.test(x))) { let t = readFileSync(join(pkgRoot, "dist", f), "utf8"); const hits = swaps.map(([a, b]) => { const n = t.split(a).length - 1; t = t.replaceAll(a, b); return n; }); writeFileSync(join(pkgRoot, "dist", f), t); if (Math.max(...hits)) console.log(`test edit in ${f}: pin and linux-x64-gnu digests set to ${version} (${hits.join("+")} replacements)`); } }
 const plugins = { plugins: { entries: { "cua-computer": { enabled: true } } } };
-const gw = gateway("nodewin", PORT, plugins); await gw.waitReady();
+const gw = gateway("nodewin" + (process.env.ROUND ?? ""), PORT, plugins); await gw.waitReady();
 const doc = await gw.cli(["doctor", "--lint", "--only", "cua-computer/driver-artifacts"]); console.log("doctor cua-computer/driver-artifacts:", (doc.stdout + doc.stderr).trim().split("\n").slice(-3).join(" / ").slice(0, 330));
-const root = "/tmp/nw"; const rep = `${root}/reports`; for (const d of ["state", "home", "reports"]) mkdirSync(`${root}/${d}`, { recursive: true, mode: 0o700 });
+const root = "/tmp/nw" + (process.env.ROUND ?? ""); const rep = `${root}/reports`; for (const d of ["state", "home", "reports"]) mkdirSync(`${root}/${d}`, { recursive: true, mode: 0o700 });
 writeFileSync(`${root}/state/openclaw.json`, JSON.stringify({ gateway: { mode: "remote", remote: { url: `ws://127.0.0.1:${PORT}`, token: TOKEN } }, ...plugins }), { mode: 0o600 });
 const env = { ...process.env, HOME: `${root}/home`, OPENCLAW_STATE_DIR: `${root}/state`, OPENCLAW_CONFIG_PATH: `${root}/state/openclaw.json`, OPENCLAW_GATEWAY_TOKEN: TOKEN, NODE_OPTIONS: `--expose-gc --report-on-signal --report-signal=SIGUSR2 --report-directory=${rep} --report-exclude-network` };
 const out = createWriteStream(`${root}/node.log`, { flags: "a" }); writeFileSync(`${root}/node.log`, "");
@@ -37,8 +37,9 @@ const invoke = (command, params) => c.request("node.invoke", { nodeId: me.nodeId
 const GJS = `imports.gi.versions.Gtk = "3.0"; const { Gtk } = imports.gi; Gtk.init(null); const w = new Gtk.Window({ title: "CUA X11 Target", default_width: 520, default_height: 180 });
 const b = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 12, border_width: 24 }); b.pack_start(new Gtk.Label({ label: "Background-edit target", xalign: 0 }), false, false, 0); b.pack_start(new Gtk.Entry({ name: "Editor", text: "BEFORE" }), false, false, 0);
 w.add(b); w.connect("destroy", () => Gtk.main_quit()); w.show_all(); Gtk.main();`;
-spawn("gjs", ["-c", GJS], { stdio: "ignore", env: { ...process.env, NO_AT_BRIDGE: "0" } }); await sleep(2500); spawn("xmessage", ["-title", "Sentinel", "This window stays in front."], { stdio: "ignore" }); await sleep(1500);
-const sh = (cmd) => execFileSync("sh", ["-c", cmd], { encoding: "utf8" }).trim(); sh("xdotool windowactivate --sync $(xdotool search --name '^Sentinel$' | head -1)");
+spawn("gjs", ["-c", GJS], { stdio: "ignore", env: { ...process.env, NO_AT_BRIDGE: "0" } }); const sh = (cmd) => execFileSync("sh", ["-c", cmd], { encoding: "utf8" }).trim();
+const t0 = Date.now(); const waitFor = async (name) => { while (!sh(`xdotool search --onlyvisible --name '${name}' 2>/dev/null || true`)) { if (Date.now() - t0 > 60000) await fail(`X11 has no window ${name}`); await sleep(200); } console.log(`X11 shows "${name}" after ${((Date.now() - t0) / 1000).toFixed(1)} s`); };
+await waitFor("^CUA X11 Target$"); spawn("xmessage", ["-title", "Sentinel", "This window stays in front."], { stdio: "ignore" }); await waitFor("^Sentinel$"); await sleep(1000); sh("xdotool windowactivate --sync $(xdotool search --name '^Sentinel$' | head -1)");
 const executionId = randomUUID(); let bad = 0; const say = (name, ok, detail) => { if (!ok) bad++; console.log(`| ${name} | ${detail} | ${ok} |`); };
 const act = async (action, params = {}) => { const r = await invoke("computer.act", { executionId, action, ...params }); if (!r.ok) return { error: r.error.message ?? JSON.stringify(r.error) }; return r.payload?.payload ?? JSON.parse(r.payload.payloadJSON); };
 const find = (o, k) => { if (!o || typeof o !== "object") return; if (k in o) return o[k]; for (const v of Object.values(o)) { const f = find(v, k); if (f !== undefined) return f; } };
