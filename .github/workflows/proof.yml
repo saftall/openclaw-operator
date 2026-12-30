@@ -3,7 +3,7 @@ on:
   push:
     branches: ["evidence/openclaw-210145"]
 permissions: { contents: read }
-env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1", NEW: "e63567b75030850bd58c10c6c68f6fd66c4e1773", FIXC: "e63567b75030850bd58c10c6c68f6fd66c4e1773", MAIN: "917594538f30f3c10ad2466343f4be4e8edc50cd" }
+env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1", NEW: "790259edb34ae09d6987f078696fe4b103af3160", FIXC: "790259edb34ae09d6987f078696fe4b103af3160", FIXR: "e63567b75030850bd58c10c6c68f6fd66c4e1773", MAIN: "917594538f30f3c10ad2466343f4be4e8edc50cd" }
 jobs:
   checks:
     name: "checks, ${{ matrix.what }}"
@@ -14,7 +14,7 @@ jobs:
       matrix: { what: [format-lint-docs, relay-tests, openai-tests, types, types-of-tests, sdk-surface] }
     steps:
       - uses: actions/checkout@v4
-        with: { repository: saftall/openclaw, ref: "e63567b75030850bd58c10c6c68f6fd66c4e1773", path: src, fetch-depth: 0, filter: "blob:none", persist-credentials: false }
+        with: { repository: saftall/openclaw, ref: "790259edb34ae09d6987f078696fe4b103af3160", path: src, fetch-depth: 0, filter: "blob:none", persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
       - name: Install
@@ -48,7 +48,7 @@ jobs:
         if: matrix.what == 'relay-tests'
         working-directory: src
         run: |
-          git diff $FIXC^ $FIXC -- src/gateway/talk/relay/issues.ts | git apply -R && git diff --stat
+          git diff $FIXR^ $FIXR -- src/gateway/talk/relay/issues.ts | git apply -R && git diff --stat
           pnpm test src/gateway/talk/relay/provider-failure-log.test.ts 2>&1 | tail -90; r=${PIPESTATUS[0]}; echo "exit code without the fix: $r"; test $r -ne 0
         shell: bash {0}
       - name: Tests of the OpenAI realtime files
@@ -61,7 +61,7 @@ jobs:
         working-directory: src
         run: |
           git diff $FIXC^ $FIXC -- $(git diff --name-only $FIXC^ $FIXC -- extensions/openai | grep -v test) | git apply -R && git diff --stat
-          pnpm test extensions/openai/realtime-quicksilver-gateway-errors.test.ts extensions/openai/realtime-voice-bridge-events.test.ts 2>&1 | grep -E "FAIL|Test Files|  Tests |AssertionError" | sort -u; r=${PIPESTATUS[0]}; echo "exit code without the fix: $r"; test $r -ne 0
+          pnpm test $(git diff --name-only $FIXC^ $FIXC -- extensions/openai | grep test) 2>&1 | grep -E "FAIL|Test Files|  Tests |AssertionError" | sort -u; r=${PIPESTATUS[0]}; echo "exit code without the fix: $r"; test $r -ne 0
         shell: bash {0}
       - name: Types
         if: matrix.what == 'types'
@@ -91,10 +91,10 @@ jobs:
         with: { path: ev }
       - uses: actions/cache/restore@v4
         id: built
-        with: { path: src, key: "talk-${{ matrix.which == 'after' && 'e63567b750' || 'b91b1cae28' }}-after" }
+        with: { path: src, key: "talk-${{ matrix.which == 'after' && '790259edb3' || 'e63567b750' }}-after" }
       - uses: actions/checkout@v4
         if: ${{ steps.built.outputs.cache-hit != 'true' }}
-        with: { repository: saftall/openclaw, ref: "${{ matrix.which == 'after' && 'e63567b75030850bd58c10c6c68f6fd66c4e1773' || 'b91b1cae28beee0aed847c523937261762c079af' }}", path: src, persist-credentials: false }
+        with: { repository: saftall/openclaw, ref: "${{ matrix.which == 'after' && '790259edb34ae09d6987f078696fe4b103af3160' || 'e63567b75030850bd58c10c6c68f6fd66c4e1773' }}", path: src, persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
       - name: Build
@@ -106,7 +106,7 @@ jobs:
           NODE_OPTIONS=--max-old-space-size=12000 pnpm build:docker 2>&1 | tail -8; test ${PIPESTATUS[0]} = 0 && git rev-parse HEAD && node openclaw.mjs --version
       - uses: actions/cache/save@v4
         if: ${{ steps.built.outputs.cache-hit != 'true' }}
-        with: { path: src, key: "talk-${{ matrix.which == 'after' && 'e63567b750' || 'b91b1cae28' }}-after" }
+        with: { path: src, key: "talk-${{ matrix.which == 'after' && '790259edb3' || 'e63567b750' }}-after" }
       - name: One warning per failure, with the right source
         env: { OC_ENTRY: "${{ github.workspace }}/src/openclaw.mjs" }
         run: cd ev && node proof/talk-once.mjs
