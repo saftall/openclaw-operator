@@ -55,7 +55,7 @@ writeFileSync(`${root}/state/openclaw.json`, JSON.stringify({ gateway: { mode: "
 const b64 = (v) => Buffer.from(JSON.stringify(v)).toString("base64url"); const signIn = `${b64({ alg: "none", typ: "JWT" })}.${b64({ exp: Math.floor(Date.now() / 1000) + 86400, sub: "fixture", "https://api.openai.com/auth": { chatgpt_account_id: "account-fixture" } })}.${b64("fixture-signature")}`;
 execFileSync("node", [OC, "models", "auth", "paste-token", "--provider", "openai"], { input: signIn, stdio: ["pipe", "inherit", "inherit"], env: { ...process.env, HOME: `${root}/home`, OPENCLAW_STATE_DIR: `${root}/state`, OPENCLAW_CONFIG_PATH: `${root}/state/openclaw.json` } });
 await run("GPT-Live-ChatGPT", 18845, chatgpt, openai, [
-  { name: "the call endpoint answers HTTP 403", http: 403, wait: true, want: refused(403) },
+  { name: "the call endpoint answers HTTP 403", http: 403, wait: true, show: true, want: refused(403) },
   { name: "the call is accepted, the WebSocket after it is refused with 403", refuse: 403, wait: true, want: refused(403) },
   { name: "the call is accepted, the WebSocket after it is cut", drop: true, wait: true, want: unknown }]);
 await run("GPT-Live refused", 18846, { talk: { realtime: talk("openai", "gpt-live-1", { apiKey: "proof-fake-realtime-key" }) } }, openai, [
