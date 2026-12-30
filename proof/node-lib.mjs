@@ -9,14 +9,14 @@ export async function setup() {
   const preload = pathToFileURL(join(here, "count-preload.mjs")); preload.searchParams.set("dir", rep);
   const env = { ...process.env, ...(process.platform === "win32" ? {} : { HOME: join(root, "home") }), OPENCLAW_STATE_DIR: join(root, "state"), OPENCLAW_CONFIG_PATH: join(root, "state/openclaw.json"), OPENCLAW_GATEWAY_TOKEN: TOKEN, NODE_OPTIONS: `--import=${preload.href}` };
   const log = join(root, "node.log"); writeFileSync(log, ""); const out = createWriteStream(log, { flags: "a" }); let node, me;
-  const start = (oc) => { node = spawn("node", [oc, "node", "run", "--host", "127.0.0.1", "--port", String(PORT), "--display-name", "proof-node"], { env }); node.stdout.pipe(out, { end: false }); node.stderr.pipe(out, { end: false }); };
+  const start = (oc, more) => { node = spawn("node", [oc, "node", "run", "--host", "127.0.0.1", "--port", String(PORT), "--display-name", "proof-node"], { env: { ...env, ...more } }); node.stdout.pipe(out, { end: false }); node.stderr.pipe(out, { end: false }); };
   const c = await connect(PORT, { scopes: ["operator.admin", "operator.read", "operator.write", "operator.pairing"] });
   const fail = (why) => { console.log("FAILED:", why, "\n--- node log\n" + readFileSync(log, "utf8").slice(-3500), "\n--- gateway log\n" + gw.text().slice(-2500)); node?.kill("SIGTERM"); process.exit(1); };
   const list = async () => ((await c.request("node.list", {})).payload?.nodes ?? []).find((x) => x.connected && (x.commands ?? []).includes("screen.snapshot"));
   const stop = async () => { node.kill("SIGTERM"); for (let i = 0; i < 40 && await list(); i++) await sleep(500); };
-  const run = async (oc) => { start(oc); me = undefined; for (let i = 0; i < 90 && !me; i++) {
+  const run = async (oc, more = {}) => { start(oc, more); me = undefined; for (let i = 0; i < 90 && !me; i++) {
       for (const kind of ["device", "node"]) { const l = await c.request(`${kind}.pair.list`, {}); for (const r of l.payload?.pending ?? []) { const a = await c.request(`${kind}.pair.approve`, { requestId: r.requestId }); console.log(`approve ${kind} pairing: ${a.ok ? "ok" : JSON.stringify(a.error)}`); } }
-      me = await list(); if (i === 30 && !me) { node.kill("SIGTERM"); await sleep(1500); start(oc); } await sleep(1000); }
+      me = await list(); if (i === 30 && !me) { node.kill("SIGTERM"); await sleep(1500); start(oc, more); } await sleep(1000); }
     if (!me) fail("no connected node with screen.snapshot"); return me; };
   const snapshot = async () => { const r = await c.request("node.invoke", { nodeId: me.nodeId, command: "screen.snapshot", params: {}, timeoutMs: 45000, idempotencyKey: randomUUID() }); return r.ok ? { ok: true, image: r.payload?.payload ?? JSON.parse(r.payload?.payloadJSON ?? "{}") } : { ok: false, error: r.error }; };
   let asked = 0; const count = async () => { const id = `${++asked}.ask`; writeFileSync(join(rep, id), ""); let last = []; for (let i = 0; i < 100; i++) { await sleep(200); last = readdirSync(rep).filter((f) => f.startsWith(id + ".") && f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(rep, f), "utf8"))); const hit = last.find((x) => x.driver); if (hit) return hit; } fail("no process has the driver loaded: " + JSON.stringify(last)); };
