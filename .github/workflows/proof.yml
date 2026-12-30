@@ -5,13 +5,31 @@ on:
 permissions: { contents: read }
 jobs:
   macos:
-    name: "macOS app packaging takes the pinned driver, ${{ matrix.os }}"
+    name: "staged macOS driver takes screenshots, ${{ matrix.os }}"
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
-      matrix: { os: [macos-14, macos-26, macos-15-intel] }
+      matrix: { os: [macos-15, macos-26, macos-15-intel] }
     steps:
       - uses: actions/checkout@v4
+        with: { path: ev }
+      - uses: actions/checkout@v4
         with: { repository: saftall/openclaw, ref: "80e1ce579569c2865370d40a4321045f72002968", path: src, persist-credentials: false }
-      - run: cd src && bash scripts/stage-cua-driver-macos.sh /tmp/staged/cua-driver && lipo -archs /tmp/staged/cua-driver && /tmp/staged/cua-driver --version && codesign -dv /tmp/staged/cua-driver 2>&1 | head -6
+      - uses: actions/setup-node@v4
+        with: { node-version: "24" }
+      - run: sw_vers; uname -m; csrutil status; cd src && bash scripts/stage-cua-driver-macos.sh /tmp/staged/cua-driver && lipo -archs /tmp/staged/cua-driver && /tmp/staged/cua-driver --version && codesign -dv /tmp/staged/cua-driver 2>&1 | head -6
+      - name: Install the branch
+        working-directory: src
+        run: npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error && pnpm install --frozen-lockfile --ignore-scripts 2>&1 | tail -3
+      - name: Screenshots through the plugin's macOS client
+        working-directory: src
+        run: |
+          cp ../ev/proof/mac-shot.ts extensions/cua-computer/zz-mac-shot.ts
+          node --import ./scripts/tsx.mjs extensions/cua-computer/zz-mac-shot.ts /tmp/staged/cua-driver; r=$?
+          python3 -c "import struct,zlib;d=open('/tmp/mac-shot.png','rb').read();i=8;z=b''
+          while i<len(d):
+              n,t=struct.unpack('>I4s',d[i:i+8]);z+=d[i+8:i+8+n] if t==b'IDAT' else b'';i+=12+n
+          r=zlib.decompress(z);print('distinct byte values in the image data:',len(set(r)))" || true
+          exit $r
+        shell: bash {0}
