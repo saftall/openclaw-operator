@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-        with: { repository: saftall/openclaw, ref: "db9fcc5bce3c07d0951732d731dc6ca15b149642", fetch-depth: 3, persist-credentials: false }
+        with: { repository: saftall/openclaw, ref: "4a5596e98a47a12661a74e6fd7cff868b4444885", fetch-depth: 3, persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
       - run: |
