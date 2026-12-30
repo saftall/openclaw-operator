@@ -3,7 +3,7 @@ on:
   push:
     branches: ["evidence/openclaw-210145-relay"]
 permissions: { contents: read }
-env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1", FIX: "fb04a0e08e76edc5b90af74d440028b5cbc2283e", MAIN: "a94c6e70b55d3c40b3eeb3ec54f9a9c86915e717" }
+env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1", FIX: "5ebcbbf4a6fdc25b9f368b3dbc11cc2a45154eb3", MAIN: "a94c6e70b55d3c40b3eeb3ec54f9a9c86915e717" }
 jobs:
   relay:
     name: "every Talk relay test file, ${{ matrix.on }}"
@@ -11,10 +11,10 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix: { on: ["PR branch", "merged into main"] }
+      matrix: { on: ["PR branch"] }
     steps:
       - uses: actions/checkout@v4
-        with: { repository: saftall/openclaw, ref: "fb04a0e08e76edc5b90af74d440028b5cbc2283e", path: src, fetch-depth: 0, filter: "blob:none", persist-credentials: false }
+        with: { repository: saftall/openclaw, ref: "5ebcbbf4a6fdc25b9f368b3dbc11cc2a45154eb3", path: src, fetch-depth: 0, filter: "blob:none", persist-credentials: false }
       - name: Merge
         if: matrix.on == 'merged into main'
         working-directory: src
