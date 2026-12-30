@@ -34,13 +34,20 @@ codesign -d -r- "$APP" 2>/dev/null | sed -n 's/^#* *designated => //p' > "$W/req
 for S in kTCCServiceAccessibility kTCCServiceScreenCapture; do tcc "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, indirect_object_identifier_type, indirect_object_identifier, flags, last_modified) VALUES ('$S', '$BID', 0, 2, 4, 1, X'$HEX', 0, 'UNUSED', 0, CAST(strftime('%s','now') AS INTEGER));"; done
 sudo pkill -x tccd; sleep 3; tcc "SELECT service, client, auth_value FROM access WHERE client LIKE '%openclaw%';"
 for C in /bin/bash /usr/bin/osascript; do tcc "INSERT OR IGNORE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags, last_modified) VALUES ('kTCCServiceAccessibility', '$C', 1, 2, 4, 1, 0, 'UNUSED', 0, CAST(strftime('%s','now') AS INTEGER));"; done
-say "3. The app with its own permissions, while nobody answers the prompt macOS shows on top of them"; T0="$(date '+%Y-%m-%d %H:%M:%S')"; openapp 2; sleep 20; approve 24; procs; shot 25 unanswered; U=$?
-screencapture -x "$OUT/desktop-2.png"
-say "4. Press Allow in that prompt; the same app process, then the app started again"; allow coordinates same; shot 25 same-process; V=$?
-stopapp; openapp 3; sleep 20; approve 24; shot 1 first; allow none again; shot 25 desktop; B=$?
+# One caller owns the computer until it closes its session, and this test's caller cannot close it. So every round starts the app again.
+round() { # round <app run> <calls> <file> ; on a failure: what is on the screen, and where the driver and macOS's capture service wait
+  openapp "$1"; sleep 15; approve 24; shot "$2" "$3"; local r=$?
+  if [ $r != 0 ]; then screencapture -x "$OUT/hang-$3.png"; for N in cua-driver replayd; do for I in $(pgrep "$N"); do sudo sample "$I" 3 -file "$OUT/sample-$3-$N-$I.txt" > /dev/null 2>&1; done; done; ls "$OUT" | grep "sample-$3" ; fi
+  stopapp; return $r; }
+T0="$(date '+%Y-%m-%d %H:%M:%S')"; U=0; B=0
+say "3. The app with its own permissions, while nobody answers the prompt macOS shows on top of them: 3 rounds"
+for K in 1 2 3; do round "u$K" 60 "unanswered-$K" || U=$((U+1)); done; screencapture -x "$OUT/desktop-2.png"
+say "4. Allow is pressed in that prompt after the first screenshot: 3 rounds"
+allow > "$OUT/allow-0.txt" none before 2>&1; cat "$OUT/allow-0.txt"; export -f allow; export EV OUT
+for K in 1 2 3; do AFTER_FIRST="allow none round$K" round "a$K" 60 "allowed-$K" || B=$((B+1)); done
 say "Who asked macOS for the permission"; sudo log show --start "$T0" --style compact --predicate 'subsystem == "com.apple.TCC"' 2>/dev/null | grep -E "kTCCServiceScreenCapture|kTCCServiceAccessibility|AttributionChain" | grep -iE "openclaw|cua" | sed -E 's/^.{0,60}tccd/tccd/' | cut -c1-420 | sort | uniq -c | sort -rn | head -12
-say "5. Upstream's own live proof with a TextEdit window in the background"; printf 'BEFORE' > /tmp/cua-target.txt; open -a TextEdit /tmp/cua-target.txt; sleep 6; open -a Calculator; sleep 4
+say "5. Upstream's own live proof with a TextEdit window in the background"; printf 'BEFORE' > /tmp/cua-target.txt; open -a TextEdit /tmp/cua-target.txt; sleep 6; openapp proof; sleep 15; approve 24; open -a TextEdit; sleep 2; open -a Calculator; sleep 4
 "$RIG" proof "$W" cua cua-target "typed through the bundled CUA driver" > "$OUT/proof.json" 2> "$OUT/proof.err"; C=$?; node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(JSON.stringify({provider:j.provider,screenshot:String(j.screenshot).slice(0,200),target:{app:j.target.appName,title:j.target.title},frontmost:j.frontmost,values:j.values,assertions:j.assertions},null,1))}catch(e){console.log("no result:",e.message)}' "$OUT/proof.json"; tail -c 900 "$OUT/proof.err"
 screencapture -x "$OUT/desktop-3.png"; cp "$W"/window-* "$OUT"/ 2>/dev/null; stopapp; pkill -f "gateway run"
 grep -iE "cua|computer" "$OUT/gateway.log" | cut -c1-240 | tail -15
-echo; echo "== without permissions: exit $A (wanted: not 0); prompt unanswered: exit $U; after Allow, same process: exit $V; after Allow, app started again: exit $B (wanted: 0); upstream's live proof: exit $C (wanted: 0)"; [ $A != 0 ] && [ $B = 0 ] && [ $C = 0 ]
+echo; echo "== driver $("$DRV" --version): without permissions exit $A (wanted: not 0); rounds with a failure while the prompt is unanswered: $U of 3; rounds with a failure after Allow: $B of 3; upstream's live proof: exit $C"; [ $A != 0 ] && [ $U = 0 ] && [ $B = 0 ] && [ $C = 0 ]

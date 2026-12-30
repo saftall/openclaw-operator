@@ -5,16 +5,18 @@ on:
 permissions: { contents: read }
 jobs:
   app:
-    name: "packaged OpenClaw.app, driver ${{ matrix.driver }}, ${{ matrix.os }}"
+    name: "packaged OpenClaw.app, driver ${{ matrix.driver }}, ${{ matrix.os }}, machine ${{ matrix.n }}"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: xcode-27, driver: "0.39.0", ref: "db9fcc5bce3c07d0951732d731dc6ca15b149642", key: "macapp-xcode-27-db9fcc5bce" }
-          - { os: xcode-27, driver: "0.37.0", ref: "d57a012975973062c43507caa587d140c8c215fd", key: "macapp-xcode-27-d57a012975" }
-          - { os: macos-26, driver: "0.39.0", ref: "db9fcc5bce3c07d0951732d731dc6ca15b149642", key: "macapp-macos-26-db9fcc5bce" }
+          - { os: xcode-27, driver: "0.39.0", ref: "db9fcc5bce3c07d0951732d731dc6ca15b149642", key: "macapp-xcode-27-db9fcc5bce", n: 1 }
+          - { os: xcode-27, driver: "0.37.0", ref: "d57a012975973062c43507caa587d140c8c215fd", key: "macapp-xcode-27-d57a012975", n: 1 }
+          - { os: xcode-27, driver: "0.39.0", ref: "db9fcc5bce3c07d0951732d731dc6ca15b149642", key: "macapp-xcode-27-db9fcc5bce", n: 2 }
+          - { os: xcode-27, driver: "0.37.0", ref: "d57a012975973062c43507caa587d140c8c215fd", key: "macapp-xcode-27-d57a012975", n: 2 }
+          - { os: macos-26, driver: "0.39.0", ref: "db9fcc5bce3c07d0951732d731dc6ca15b149642", key: "macapp-macos-26-db9fcc5bce", n: 1 }
     steps:
       - uses: actions/checkout@v4
         with: { path: ev }
@@ -42,4 +44,4 @@ jobs:
         run: bash ../ev/proof/mac-app.sh "$GITHUB_WORKSPACE/ev"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
-        with: { name: "mac-app-${{ matrix.os }}-${{ matrix.driver }}", path: "~/out", retention-days: 30, if-no-files-found: ignore }
+        with: { name: "mac-app-${{ matrix.os }}-${{ matrix.driver }}-${{ matrix.n }}", path: "~/out", retention-days: 30, if-no-files-found: ignore }

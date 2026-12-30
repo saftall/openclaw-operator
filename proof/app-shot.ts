@@ -1,4 +1,5 @@
 // Screenshots of a paired packaged OpenClaw.app through the agent's computer tool. Usage: app-shot.ts <calls> <out file without extension>
+import { spawnSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { createComputerTool } from "../../src/agents/tools/computer-tool.js";
 import { listNodes } from "../../src/agents/tools/nodes-utils.js";
@@ -22,6 +23,7 @@ for (let i = 0; i < calls; i++) {
     const image = result.content.find((block) => block.type === "image");
     if (!image || image.type !== "image") throw new Error(`no image: ${JSON.stringify(result.content).slice(0, 300)}`);
     ok++; last = image.data; type = image.mimeType;
+    if (i === 0 && process.env.AFTER_FIRST) spawnSync("bash", ["-c", process.env.AFTER_FIRST], { stdio: "inherit" });
   } catch (error) {
     console.log(`screenshot ${i + 1}: ${String((error as Error).message ?? error).slice(0, 500)}`);
     if (i >= 1) break;
