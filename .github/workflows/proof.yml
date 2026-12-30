@@ -6,12 +6,12 @@ permissions: { contents: read, actions: read }
 env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1" }
 jobs:
   windows:
-    name: "paired Windows node, ${{ matrix.os }}, ${{ matrix.which }}"
+    name: "paired Windows node, ${{ matrix.os }}, ${{ matrix.which }}, round ${{ matrix.round }}"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: { os: [windows-2025, windows-11-arm], which: [main, branch] }
+      matrix: { os: [windows-2025, windows-11-arm], which: [main, branch], round: [1, 2] }
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
