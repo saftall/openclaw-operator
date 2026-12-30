@@ -1,115 +1,69 @@
-name: proof-cua-039
+name: proof-cua-039-nodes
 on:
   push:
-    branches: ["evidence/openclaw-cua-039"]
+    branches: ["evidence/openclaw-cua-039-nodes"]
 permissions: { contents: read }
-env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1", FIX: "80e1ce579569c2865370d40a4321045f72002968", BASE: "d57a012975973062c43507caa587d140c8c215fd" }
+env: { DO_NOT_TRACK: "1", OPENCLAW_NO_AUTO_UPDATE: "1" }
 jobs:
-  checks:
-    name: "checks, ${{ matrix.part }}"
+  package:
+    name: "npm package, ${{ matrix.which }}"
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
-      fail-fast: false
-      matrix: { part: [lockfile, tests, types] }
+      matrix: { which: [main, branch] }
     steps:
+      - uses: actions/cache@v4
+        id: built
+        with: { path: out, key: "pkg-${{ matrix.which == 'main' && 'd57a012975' || '80e1ce5795' }}" }
       - uses: actions/checkout@v4
-        with: { repository: saftall/openclaw, ref: "80e1ce579569c2865370d40a4321045f72002968", path: src, fetch-depth: 2, persist-credentials: false }
+        if: ${{ steps.built.outputs.cache-hit != 'true' }}
+        with: { repository: saftall/openclaw, ref: "${{ matrix.which == 'main' && 'd57a012975973062c43507caa587d140c8c215fd' || '80e1ce579569c2865370d40a4321045f72002968' }}", path: src, persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
-      - name: Install with the frozen lockfile
-        working-directory: src
+      - name: Build and pack
+        if: ${{ steps.built.outputs.cache-hit != 'true' }}
         run: |
-          npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error
-          pnpm install --frozen-lockfile 2>&1 | tail -4; test ${PIPESTATUS[0]} = 0
-      - name: Lockfile and dependency rules
-        if: matrix.part == 'lockfile'
-        working-directory: src
-        run: |
-          pnpm install --lockfile-only 2>&1 | tail -3; a=${PIPESTATUS[0]}; git diff --stat; git diff --quiet; b=$?
-          echo "pnpm would change the lockfile: $([ $b = 0 ] && echo no || echo YES)"
-          for s in deps:pins:check deps:patches:check deps:root-ownership:check deps:ownership-surface:check deps:npm-lock:check:changed; do pnpm $s > /tmp/o 2>&1; r=$?; echo "$s exit $r"; [ $r = 0 ] || { tail -15 /tmp/o; b=1; }; done
-          npx --no-install oxfmt --check package.json extensions/cua-computer/package.json || b=1
-          exit $((a+b))
+          cd src; git log --oneline -1; npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error
+          pnpm install --frozen-lockfile 2>&1 | tail -3
+          NODE_OPTIONS=--max-old-space-size=12000 node scripts/package-openclaw-for-docker.mjs --allow-unreleased-changelog --output-dir "$GITHUB_WORKSPACE/out" --output-name openclaw.tgz 2>&1 | tail -15; test ${PIPESTATUS[0]} = 0
         shell: bash {0}
-      - name: Tests
-        if: matrix.part == 'tests'
-        working-directory: src
-        run: |
-          pnpm test extensions/cua-computer 2>&1 | tail -25; a=${PIPESTATUS[0]}
-          pnpm test test/scripts/package-mac-app.test.ts 2>&1 | tail -25; b=${PIPESTATUS[0]}; echo "exit cua-computer $a, package-mac-app $b"; exit $((a+b))
-        shell: bash {0}
-      - name: Types
-        if: matrix.part == 'types'
-        working-directory: src
-        run: export NODE_OPTIONS=--max-old-space-size=12000; pnpm tsgo:extensions 2>&1 | tail -20; a=${PIPESTATUS[0]}; pnpm tsgo:extensions:test 2>&1 | tail -20; b=${PIPESTATUS[0]}; echo "types $a, types of tests $b"; exit $((a+b))
-        shell: bash {0}
-  platforms:
-    name: "native files and handles, ${{ matrix.os }}"
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm] }
-    defaults: { run: { shell: bash } }
-    steps:
-      - uses: actions/checkout@v4
-        with: { path: ev }
-      - uses: actions/checkout@v4
-        with: { repository: saftall/openclaw, ref: "80e1ce579569c2865370d40a4321045f72002968", path: src, persist-credentials: false }
-      - uses: actions/setup-node@v4
-        with: { node-version: "24" }
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xauth dbus-x11 openbox at-spi2-core x11-apps >/dev/null
-      - name: Handles per call, old and new driver
-        run: |
-          for v in 0.37.0 0.39.0; do mkdir -p drv-$v; cp ev/proof/handles.mjs drv-$v/; (cd drv-$v && npm init -y >/dev/null && npm i --no-audit --no-fund --loglevel=error "@trycua/cua-driver@$v"); done
-          r=0; for v in 0.37.0 0.39.0; do cd drv-$v
-            if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a --server-args="-screen 0 1280x800x24" dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & xclock >/dev/null 2>&1 & sleep 2; timeout 600 node --expose-gc handles.mjs' || r=1
-            else timeout 600 node --expose-gc handles.mjs || r=1; fi; cd ..; done; exit $r
-      - name: Install the branch
-        if: always()
-        working-directory: src
-        run: |
-          npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error
-          pnpm install --frozen-lockfile --ignore-scripts 2>&1 | tail -4; test ${PIPESTATUS[0]} = 0
-      - name: Native file check of the plugin
-        if: always()
-        working-directory: src
-        run: |
-          printf 'import { verifyInstalledCuaDriverArtifacts } from "./src/driver-artifacts.js";\nconst r = verifyInstalledCuaDriverArtifacts();\nconsole.log("file check", process.platform, process.arch, JSON.stringify(r));\nprocess.exit(r.ok ? 0 : 1);\n' > extensions/cua-computer/zz-verify.ts
-          node --import ./scripts/tsx.mjs extensions/cua-computer/zz-verify.ts
-  macos:
-    name: "macOS app packaging takes the pinned driver"
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with: { repository: saftall/openclaw, ref: "80e1ce579569c2865370d40a4321045f72002968", path: src, persist-credentials: false }
-      - run: cd src && bash scripts/stage-cua-driver-macos.sh /tmp/staged/cua-driver && lipo -archs /tmp/staged/cua-driver && /tmp/staged/cua-driver --version && codesign -dv /tmp/staged/cua-driver 2>&1 | head -6
-  node-host:
-    name: "real node host, ${{ matrix.os }}, ${{ matrix.which }}"
+      - run: ls -l out && tar -xzOf out/openclaw.tgz package/package.json | grep cua-driver
+      - uses: actions/upload-artifact@v4
+        with: { name: "openclaw-${{ matrix.which }}", path: out/openclaw.tgz, retention-days: 7 }
+  windows:
+    name: "paired Windows node, ${{ matrix.os }}, ${{ matrix.which }}"
+    needs: package
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm], which: ["main", "this branch"] }
+      matrix: { os: [windows-2025, windows-11-arm], which: [main, branch] }
+    defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
-        with: { path: ev }
-      - uses: actions/checkout@v4
-        with: { repository: saftall/openclaw, ref: "80e1ce579569c2865370d40a4321045f72002968", path: src, fetch-depth: 2, persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xauth dbus-x11 openbox at-spi2-core x11-apps >/dev/null
-      - name: Build
-        working-directory: src
+      - uses: actions/download-artifact@v4
+        with: { name: "openclaw-${{ matrix.which }}", path: pkg }
+      - name: Install the package
+        run: npm i -g --no-audit --no-fund --loglevel=error ./pkg/openclaw.tgz && echo "OC_ENTRY=$(node -p "require('path').join(require('child_process').execSync('npm root -g').toString().trim(),'openclaw','openclaw.mjs')")" >> "$GITHUB_ENV"
+      - name: 401 screenshots
+        run: node "$OC_ENTRY" --version && node proof/node-snap.mjs
+  wayland:
+    name: "paired node on GNOME Wayland, portal refusal and grant"
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "24" }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq gnome-shell xwayland dbus-x11 libglib2.0-bin xdg-desktop-portal xdg-desktop-portal-gnome gnome-calculator python3-pil >/dev/null
+      - uses: actions/download-artifact@v4
+        with: { path: pkg }
+      - name: Install both packages
         run: |
-          [ "${{ matrix.which }}" = main ] && git checkout -q $BASE; git log --oneline -1
-          npm i -g "$(node -p "require('./package.json').packageManager.split('+')[0]")" --loglevel=error
-          pnpm install --frozen-lockfile 2>&1 | tail -3
-          NODE_OPTIONS=--max-old-space-size=12000 pnpm build:docker 2>&1 | tail -5; test ${PIPESTATUS[0]} = 0 && node openclaw.mjs --version; ls dist/extensions/cua-computer | head
-        shell: bash {0}
-      - name: Count
-        env: { OC_ENTRY: "${{ github.workspace }}/src/openclaw.mjs" }
-        run: cd ev && xvfb-run -a --server-args="-screen 0 1280x800x24" dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & xclock >/dev/null 2>&1 & sleep 2; timeout 1100 node proof/node-host.mjs'
+          for w in main branch; do npm i --prefix "/tmp/oc-$w" --no-audit --no-fund --loglevel=error "./pkg/openclaw-$w/openclaw.tgz"; done
+          echo "OC_MAIN=/tmp/oc-main/node_modules/openclaw/openclaw.mjs" >> "$GITHUB_ENV"; echo "OC_BRANCH=/tmp/oc-branch/node_modules/openclaw/openclaw.mjs" >> "$GITHUB_ENV"; echo "OC_ENTRY=/tmp/oc-branch/node_modules/openclaw/openclaw.mjs" >> "$GITHUB_ENV"
+      - name: Refused, updated, refused, granted
+        run: dbus-run-session -- bash proof/wayland-session.sh timeout 1200 node proof/node-wayland.mjs
