@@ -39,9 +39,7 @@ jobs:
       - name: Input
         env: { OC_ENTRY: "${{ github.workspace }}/src/openclaw.mjs" }
         run: cd ev && xvfb-run -a --server-args="-screen 0 1280x800x24" dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & xclock >/dev/null 2>&1 & sleep 2; timeout 1100 node proof/node-act.mjs'
-      - name: The repository's own Linux X11 live proof
+      - name: Window actions
         if: ${{ !cancelled() }}
-        run: xvfb-run -a --server-args="-screen 0 1280x800x24 -nolisten tcp" dbus-run-session -- bash ev/proof/rig-linux.sh "$PWD/src"
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with: { name: "live-proof-${{ matrix.os }}-${{ matrix.which }}", path: /tmp/rig-out, if-no-files-found: warn }
+        env: { OC_ENTRY: "${{ github.workspace }}/src/openclaw.mjs", XDG_SESSION_TYPE: x11 }
+        run: cd ev && xvfb-run -a --server-args="-screen 0 1280x800x24" dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & sleep 1; timeout 300 node proof/node-window.mjs'
